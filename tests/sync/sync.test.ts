@@ -1,0 +1,515 @@
+import { describe, expect, it } from 'vitest';
+import { SG } from '../../src/engine';
+import {
+  MAX_HAND_SIZE,
+  MIN_HAND_SIZE,
+  applyFix,
+  clampHandSize,
+  dismissNotice,
+  fixText,
+  performAction,
+  processLiveReading,
+  processStaticReading,
+  startNewGame,
+} from '../../src/sync/reducer';
+import {
+  MAX_UNDO,
+  createNewGame,
+  createSyncRuntime,
+  defaultCalibration,
+  loadCalibration,
+  loadState,
+  loadUndoStack,
+  popUndo,
+  pushUndo,
+  saveCalibration,
+  saveState,
+} from '../../src/sync/state';
+import type { VisionCard, VisionReading } from '../../src/sync/types';
+
+function makeCard(
+  r: number,
+  s: number,
+  visualIndex: number,
+  opts: Partial<VisionCard> = {}
+): VisionCard {
+  return {
+    r,
+    s,
+    sure: true,
+    up: false,
+    ins: '',
+    visualIndex,
+    x: 100 + visualIndex * 90,
+    score: 0.94,
+    margin: 0.25,
+    ...opts,
+  };
+}
+
+function makeMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear: () => map.clear(),
+    getItem: (k: string) => (map.has(k) ? map.get(k)! : null),
+    key: (i: number) => Array.from(map.keys())[i] ?? null,
+    removeItem: (k: string) => {
+      map.delete(k);
+    },
+    setItem: (k: string, v: string) => {
+      map.set(k, v);
+    },
+  };
+}
+
+const SAMPLE_HAND: VisionCard[] = [
+  makeCard(13, 0, 0), // K Rose
+  makeCard(11, 0, 1), // J Rose
+  makeCard(9, 0, 2),  // 9 Rose
+  makeCard(7, 0, 3),  // 7 Rose
+  makeCard(5, 0, 4),  // 5 Rose
+  makeCard(3, 1, 5),  // 3 Feather
+  makeCard(4, 2, 6),  // 4 Snowflake
+  makeCard(2, 3, 7),  // 2 Moon
+];
+
+describe('Sync debouncing & frame stability', () => {
+  it('requires 2 identical frames for a full hand before syncing', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 0);
+    const frame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: SAMPLE_HAND,
+      holes: 0,
+      num: { round: 1, of: 6, plays: 4, discards: 4, handSize: 8, target: 120, score: 0, money: 15, left: 44 },
+    };
+
+    const r1 = processLiveReading(G0, rt0, frame, SG);
+    expect(r1.changed).toBe(false);
+    expect(r1.state.hand).toHaveLength(0);
+
+    const r2 = processLiveReading(r1.state, r1.runtime, frame, SG);
+    expect(r2.changed).toBe(true);
+    expect(r2.synced).toBe('hand');
+    expect(r2.state.hand).toHaveLength(8);
+    expect(r2.runtime.phase).toBe('HAND_STABLE');
+  });
+
+  it('requires 3 identical frames for Table Service (shop)', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 0);
+    G0.score = 120;
+    const shopFrame: VisionReading = {
+      kind: 'shop',
+      full: true,
+      offers: [
+        { key: 'lager:5', price: 3 },
+        { key: 'inf:horned', price: 5 },
+      ],
+      num: { money: 19, reroll: 4 },
+    };
+
+    const s1 = processLiveReading(G0, rt0, shopFrame, SG);
+    expect(s1.changed).toBe(false);
+    const s2 = processLiveReading(s1.state, s1.runtime, shopFrame, SG);
+    expect(s2.changed).toBe(false);
+    const s3 = processLiveReading(s2.state, s2.runtime, shopFrame, SG);
+    expect(s3.changed).toBe(true);
+    expect(s3.synced).toBe('shop');
+    expect(s3.openShop).toBe(true);
+    expect(s3.state.offers).toHaveLength(2);
+    expect(s3.runtime.phase).toBe('SHOP');
+  });
+
+  it('requires 8 identical frames for a partial hand (< handSize)', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 0);
+    const partialFrame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: SAMPLE_HAND.slice(0, 5),
+      holes: 0,
+      num: { round: 1, plays: 4, discards: 4, handSize: 8, target: 120, score: 0, money: 15 },
+    };
+
+    let state = G0;
+    let rt = rt0;
+    for (let i = 1; i <= 7; i++) {
+      const out = processLiveReading(state, rt, partialFrame, SG);
+      expect(out.changed).toBe(false);
+      state = out.state;
+      rt = out.runtime;
+    }
+    const out8 = processLiveReading(state, rt, partialFrame, SG);
+    expect(out8.changed).toBe(true);
+    expect(out8.state.hand).toHaveLength(5);
+  });
+
+  it('waits until animated score holds steady (>2 frames) before syncing score', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 0);
+    const handFrame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: SAMPLE_HAND,
+      holes: 0,
+      num: { round: 1, plays: 4, discards: 4, handSize: 8, target: 1000, score: 0, money: 15, left: 44 },
+    };
+    let out = processLiveReading(G0, rt0, handFrame, SG);
+    out = processLiveReading(out.state, out.runtime, handFrame, SG);
+    expect(out.state.hand).toHaveLength(8);
+
+    // Raise 5 Rose cards, then play them with new cards dealt while score is still animating
+    const raisedFrame: VisionReading = {
+      ...handFrame,
+      cards: SAMPLE_HAND.map((c, i) => ({ ...c, up: i < 5 })),
+    };
+    out = processLiveReading(out.state, out.runtime, raisedFrame, SG);
+    expect(out.runtime.upIds).toHaveLength(5);
+
+    const newCards: VisionCard[] = [
+      makeCard(14, 1, 0),
+      makeCard(12, 1, 1),
+      makeCard(10, 1, 2),
+      makeCard(8, 2, 3),
+      makeCard(6, 3, 4),
+      makeCard(3, 1, 5),
+      makeCard(4, 2, 6),
+      makeCard(2, 3, 7),
+    ];
+    // Frame 1 after play: score mid-animation (250)
+    out = processLiveReading(
+      out.state,
+      out.runtime,
+      {
+        kind: 'hand',
+        full: true,
+        cards: newCards,
+        holes: 0,
+        num: { round: 1, plays: 3, discards: 4, handSize: 8, target: 1000, score: 250, money: 15, left: 39 },
+      },
+      SG
+    );
+    // Frame 2 after play: score still animating (400), hand signature matches -> play recorded with predicted score
+    out = processLiveReading(
+      out.state,
+      out.runtime,
+      {
+        kind: 'hand',
+        full: true,
+        cards: newCards,
+        holes: 0,
+        num: { round: 1, plays: 3, discards: 4, handSize: 8, target: 1000, score: 400, money: 15, left: 39 },
+      },
+      SG
+    );
+    expect(out.changed).toBe(true);
+    expect(out.state.plays).toBe(3);
+
+    // Now final score 520 settles across 3 identical ticks (still.n = 1, 2, 3 -> >2)
+    const settledFrame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: newCards,
+      holes: 0,
+      num: { round: 1, plays: 3, discards: 4, handSize: 8, target: 1000, score: 520, money: 15, left: 39 },
+    };
+    out = processLiveReading(out.state, out.runtime, settledFrame, SG);
+    expect(out.synced).toBeNull();
+    out = processLiveReading(out.state, out.runtime, settledFrame, SG);
+    expect(out.synced).toBeNull();
+    out = processLiveReading(out.state, out.runtime, settledFrame, SG);
+    expect(out.synced).toBe('score');
+    expect(out.state.score).toBe(520);
+  });
+});
+
+describe('Full round flow: deal -> raise -> play -> win -> shop -> buy -> reroll -> swap', () => {
+  it('reconciles a complete round and Table Service session end-to-end', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 0);
+
+    // 1. Deal 8 cards (2 frames)
+    const dealFrame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: SAMPLE_HAND,
+      holes: 0,
+      num: { round: 1, of: 6, plays: 4, discards: 4, handSize: 8, target: 120, score: 0, money: 15, left: 44 },
+    };
+    let out = processLiveReading(G0, rt0, dealFrame, SG);
+    out = processLiveReading(out.state, out.runtime, dealFrame, SG);
+    expect(out.state.hand).toHaveLength(8);
+
+    // 2. Raise the 5 Rose cards (Flush: 50+10+10+9+7+5=91 × 6 = 546 >= 120!)
+    const raiseFrame: VisionReading = {
+      ...dealFrame,
+      cards: SAMPLE_HAND.map((c, i) => ({ ...c, up: i < 5 })),
+    };
+    out = processLiveReading(out.state, out.runtime, raiseFrame, SG);
+    expect(out.runtime.upIds).toHaveLength(5);
+
+    // 3. Shop opens directly after winning play (3 frames)
+    const shopOpen: VisionReading = {
+      kind: 'shop',
+      full: true,
+      offers: [
+        { key: 'inf:horned', price: 8 },
+        { key: 'lager:5', price: 3 },
+      ],
+      num: { money: 25, reroll: 4 },
+    };
+    out = processLiveReading(out.state, out.runtime, shopOpen, SG);
+    out = processLiveReading(out.state, out.runtime, shopOpen, SG);
+    out = processLiveReading(out.state, out.runtime, shopOpen, SG);
+    expect(out.synced).toBe('shop');
+    expect(out.state.score).toBeGreaterThanOrEqual(120);
+    expect(out.state.money).toBe(25);
+    expect(out.state.offers).toHaveLength(2);
+
+    // 4. Buy Horned Crown (base price 8 -> money drops 25 -> 17, offer leaves)
+    const afterBuy: VisionReading = {
+      kind: 'shop',
+      full: true,
+      offers: [{ key: 'lager:5', price: 3 }],
+      num: { money: 17, reroll: 4 },
+    };
+    out = processLiveReading(out.state, out.runtime, afterBuy, SG);
+    out = processLiveReading(out.state, out.runtime, afterBuy, SG);
+    out = processLiveReading(out.state, out.runtime, afterBuy, SG);
+    expect(out.synced).toBe('shop');
+    expect(out.state.infs.map((q) => q.key)).toContain('horned');
+    expect(out.state.money).toBe(17);
+
+    // 5. Reroll shop (reroll 4 -> 5, money 17 -> 13, fresh offers: Pair Crown with cunning = 3 + 3 = 6)
+    const afterReroll: VisionReading = {
+      kind: 'shop',
+      full: true,
+      offers: [
+        { key: 'inf:pair', price: 6 },
+        { key: 'seal:moonlight', price: 3 },
+      ],
+      num: { money: 13, reroll: 5 },
+    };
+    out = processLiveReading(out.state, out.runtime, afterReroll, SG);
+    out = processLiveReading(out.state, out.runtime, afterReroll, SG);
+    out = processLiveReading(out.state, out.runtime, afterReroll, SG);
+    expect(out.state.reroll).toBe(5);
+    expect(out.state.offers).toHaveLength(2);
+    expect(out.state.money).toBe(13);
+
+    // 6. Full-slot swap: fill remaining slots to maxInf=5, sell horned (sale=4) & buy pair+cunning (price=6 -> net spent = 2, money 13 -> 11)
+    const stateFull = out.state;
+    const rtFull = out.runtime;
+    ['betrayal', 'austerity', 'frugality', 'elite'].forEach((k) => {
+      const d = SG.INF[k];
+      stateFull.infs.push({ key: k, v: d.v.map((x) => x[1]), cur: [], emo: '' });
+    });
+    expect(stateFull.infs).toHaveLength(5);
+    rtFull.swapTip['pair'] = ['horned'];
+
+    const afterSwap: VisionReading = {
+      kind: 'shop',
+      full: true,
+      offers: [{ key: 'seal:moonlight', price: 3 }],
+      num: { money: 11, reroll: 5 },
+    };
+    out = processLiveReading(stateFull, rtFull, afterSwap, SG);
+    out = processLiveReading(out.state, out.runtime, afterSwap, SG);
+    out = processLiveReading(out.state, out.runtime, afterSwap, SG);
+    expect(out.state.infs.map((q) => q.key)).toContain('pair');
+    expect(out.state.infs.map((q) => q.key)).not.toContain('horned');
+    expect(out.state.infs).toHaveLength(5);
+  });
+});
+
+describe('Sync bug fixes & resilience', () => {
+  it('New game resets lastSig and runtime buffers so identical frames re-sync immediately', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 0);
+    const frame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: SAMPLE_HAND,
+      holes: 0,
+      num: { round: 1, plays: 4, discards: 4, handSize: 8, target: 120, score: 0, money: 15 },
+    };
+    let out = processLiveReading(G0, rt0, frame, SG);
+    out = processLiveReading(out.state, out.runtime, frame, SG);
+    expect(out.runtime.lastSig).not.toBe('');
+
+    const fresh = startNewGame('alf', 1);
+    expect(fresh.runtime.lastSig).toBe('');
+    expect(fresh.runtime.seenSig).toBe('');
+    expect(fresh.runtime.upIds).toEqual([]);
+    expect(fresh.runtime.phase).toBe('IDLE');
+
+    const r1 = processLiveReading(fresh.state, fresh.runtime, frame, SG);
+    const r2 = processLiveReading(r1.state, r1.runtime, frame, SG);
+    expect(r2.changed).toBe(true);
+    expect(r2.state.hand).toHaveLength(8);
+  });
+
+  it('dismissNotice (data-keep) removes notice, marks dirty, and persists cleanly', () => {
+    const storage = makeMemoryStorage();
+    const G = createNewGame('red', 0);
+    G.notes.push({ msg: 'Test notice' });
+    saveState(G, storage);
+
+    const res = dismissNotice(G, 0);
+    expect(res.dirty).toBe(true);
+    expect(G.notes).toHaveLength(0);
+    saveState(G, storage);
+
+    const reloaded = loadState(SG, storage);
+    expect(reloaded.notes).toHaveLength(0);
+  });
+
+  it('surfaces vision worker err cleanly in both live and static flows without corrupting state', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 0);
+    const errReading: VisionReading = { kind: '', err: 'Canvas buffer detached' };
+
+    const liveOut = processLiveReading(G0, rt0, errReading, SG);
+    expect(liveOut.synced).toBe('error');
+    expect(liveOut.changed).toBe(false);
+    expect(liveOut.message?.kind).toBe('bad');
+    expect(liveOut.message?.text).toContain('Canvas buffer detached');
+    expect(liveOut.runtime.blind).toBe(0);
+    expect(liveOut.runtime.lastVision?.err).toBe('Canvas buffer detached');
+
+    const staticOut = processStaticReading(G0, rt0, errReading, SG);
+    expect(staticOut.synced).toBe('error');
+    expect(staticOut.message?.kind).toBe('bad');
+    expect(staticOut.message?.text).toContain('Canvas buffer detached');
+  });
+
+  it('enforces consistent handSize bounds (1..14)', () => {
+    expect(clampHandSize(0)).toBe(MIN_HAND_SIZE);
+    expect(clampHandSize(20)).toBe(MAX_HAND_SIZE);
+    expect(clampHandSize(13)).toBe(13);
+  });
+
+  it('persists bounded undo stack (up to MAX_UNDO=40) and calibration across reloads', () => {
+    const storage = makeMemoryStorage();
+    let hist = loadUndoStack(storage);
+    const G = createNewGame('red', 0);
+    for (let i = 0; i < MAX_UNDO + 10; i++) {
+      G.score = i * 10;
+      hist = pushUndo(hist, G, storage);
+    }
+    const reloadedHist = loadUndoStack(storage);
+    expect(reloadedHist).toHaveLength(MAX_UNDO);
+
+    const popped = popUndo(reloadedHist, storage);
+    expect(popped.state?.score).toBe((MAX_UNDO + 9) * 10);
+    expect(loadUndoStack(storage)).toHaveLength(MAX_UNDO - 1);
+
+    const cal = { ...defaultCalibration(), enabled: true, crop: { x: 0.05, y: 0.1, w: 0.9, h: 0.8 }, handBandDy: -0.02, scaleAdj: 1.05 };
+    saveCalibration(cal, storage);
+    expect(loadCalibration(storage)).toEqual(cal);
+  });
+});
+
+describe('Visual card order, sidebar reconciliation & sacrificeBroke diagnosis flow', () => {
+  it('preserves left-to-right visualOrder and card confidence telemetry on hand sync', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 0);
+    // Deliberately non-rank visual order: 2 Moon (#0), K Rose (#1), 5 Feather (#2)
+    const cards: VisionCard[] = [
+      makeCard(2, 3, 0, { score: 0.88, sure: true }),
+      makeCard(13, 0, 1, { score: 0.96, sure: true }),
+      makeCard(5, 1, 2, { score: 0.72, sure: true }),
+    ];
+    const out = processStaticReading(
+      G0,
+      rt0,
+      {
+        kind: 'hand',
+        full: true,
+        cards,
+        holes: 0,
+        num: { round: 1, plays: 4, discards: 4, handSize: 8, target: 120, score: 0, money: 15 },
+        sidebar: [
+          { index: 0, key: 'inf:horned', name: 'Horned Crown', emo: 'delight', dist: 0.3, gap: 0.4, box: { x: 0, y: 0, w: 50, h: 20 } },
+        ],
+      },
+      SG
+    );
+    expect(out.changed).toBe(true);
+    expect(out.state.visualOrder).toHaveLength(3);
+    const orderedRanks = out.state.visualOrder!.map(
+      (id) => out.state.deck.find((c) => c.id === id)!.r
+    );
+    expect(orderedRanks).toEqual([2, 13, 5]);
+    const king = out.state.deck.find((c) => c.r === 13 && c.s === 0)!;
+    expect(king.vSure).toBe(true);
+    expect(king.vScore).toBeCloseTo(0.96);
+    expect(king.visualIndex).toBe(1);
+    // Sidebar Informant adopted cleanly when none existed
+    expect(out.state.infs).toHaveLength(1);
+    expect(out.state.infs[0].key).toBe('horned');
+    expect(out.state.infs[0].emo).toBe('delight');
+
+    // Manual Informant edits are never clobbered by subsequent sidebar reads
+    out.state.infs[0].emo = 'cunning';
+    out.state.infs[0].manual = true;
+    const out2 = processStaticReading(
+      out.state,
+      out.runtime,
+      {
+        kind: 'hand',
+        full: true,
+        cards,
+        holes: 0,
+        num: { round: 1, plays: 4, discards: 4, handSize: 8, target: 120, score: 0, money: 15 },
+        sidebar: [
+          { index: 0, key: 'inf:horned', name: 'Horned Crown', emo: 'fear', dist: 0.3, gap: 0.4, box: { x: 0, y: 0, w: 50, h: 20 } },
+        ],
+      },
+      SG
+    );
+    expect(out2.state.infs[0].emo).toBe('cunning');
+  });
+
+  it('produces sacrificeBroke diagnosis notice for the 8,274 vs 16,353 Flush and destroys the shattered card on applyFix', () => {
+    const G = createNewGame('red', 0);
+    const rt = createSyncRuntime();
+    G.target = 20000;
+    G.plays = 4;
+    G.discards = 2;
+    G.levels = [1, 2, 1, 1, 1, 2, 1, 1, 1];
+    G.infs = [
+      { key: 'elite', v: [30], cur: [], emo: '' },
+      { key: 'pair', v: [8], cur: [], emo: '' },
+      { key: 'privileged', v: [], cur: [], emo: 'cunning' },
+      { key: 'encore', v: [1], cur: [], emo: '' },
+      { key: 'chaoscrown', v: [8], cur: [], emo: 'delight' },
+    ];
+
+    const findCard = (r: number, s: number) => G.deck.find((c) => c.r === r && c.s === s)!;
+    const kRose = findCard(13, 0);
+    kRose.ins = 'sacrifice';
+    const hand = [
+      kRose,
+      findCard(11, 0),
+      findCard(5, 0),
+      findCard(4, 0),
+      findCard(3, 0),
+    ];
+    G.hand = hand.map((c) => c.id);
+
+    const ok = performAction(G, rt, 'play', G.hand.slice(), 8274, SG);
+    expect(ok).toBe(true);
+    expect(G.score).toBe(8274);
+
+    const diffIdx = G.notes.findIndex((q) => Boolean(q.diff));
+    expect(diffIdx).toBeGreaterThanOrEqual(0);
+    const diffNote = G.notes[diffIdx];
+    expect(diffNote.fix && diffNote.fix.length).toBeGreaterThan(0);
+    const sacIdx = diffNote.fix!.findIndex((f) => f.kind === 'sacrificeBroke');
+    expect(sacIdx).toBeGreaterThanOrEqual(0);
+    expect(fixText(G, diffNote.fix![sacIdx], diffNote, SG)).toContain('shattered');
+
+    // Applying sacrificeBroke destroys K Rose and clears redundant { kill } prompt
+    expect(applyFix(G, diffIdx, sacIdx, SG)).toBe(true);
+    expect(G.deck.find((c) => c.id === kRose.id)).toBeUndefined();
+    expect(G.notes.some((q) => q.kill === kRose.id)).toBe(false);
+  });
+});
