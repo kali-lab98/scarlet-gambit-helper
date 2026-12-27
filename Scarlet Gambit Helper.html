@@ -482,13 +482,20 @@ var SG_FACTORY = function () {
   // Order: hand base -> each scoring card left to right (card, insignia, emotion, per-card Informants)
   //        -> Lurk cards still in hand -> Informants top to bottom (each one's emotion included).
   var P = { x: null }, A = { c: 0, i: 0 };
-  function scorePlay(cards, x, plays, discards, lurk, steps) {
+  function snapPlay(dst) {
+    var o = dst || {};
+    o.type = P.type; o.mask = P.mask; o.pair = P.pair; o.twoPair = P.twoPair; o.three = P.three;
+    o.flush = P.flush; o.straight = P.straight; o.suit3 = P.suit3;
+    o.sc = P.sc; o.un = P.un; o.level = P.level; o.insPlayed = P.insPlayed;
+    return o;
+  }
+  function scorePlay(cards, x, plays, discards, lurk, steps, opts) {
     classify(cards, x, P);
-    var h = HANDS[P.type], lv = x.levels[P.type], n = cards.length, k, j, t, c, I;
+    var h = HANDS[P.type], lv = x.levels[P.type], n = cards.length, k, j, c, I;
     A.c = h.c + h.dc * (lv - 1); A.i = h.i + h.di * (lv - 1);
     if (steps) steps.push([h.name + ' level ' + lv, A.c, A.i]);
     P.x = x; P.level = lv; P.plays = plays; P.discards = discards; P.insPlayed = 0; P.diffVals = true;
-    var sc = 0, seen = 0;
+    var sc = 0, seen = 0, breakAt = opts && opts.breakAt, sacRng = opts && opts.rng, broken = opts && opts.broken, luckyMask = (opts && opts.luckyMask) || 0;
     for (k = 0; k < n; k++) {
       if (!(P.mask & (1 << k))) continue;
       c = cards[k]; sc++;
@@ -497,13 +504,20 @@ var SG_FACTORY = function () {
       seen |= bit;
       var ins = c.ins;
       if (x.devour && ins) { P.insPlayed++; ins = ''; }
-      t = 1;
-      for (j = 0; j < x.againInfs.length; j++) { I = x.againInfs[j]; t += I.d.again(I, c, x); }
-      while (t-- > 0) {
+      var reps = 1;
+      for (j = 0; j < x.againInfs.length; j++) { I = x.againInfs[j]; reps += I.d.again(I, c, x); }
+      var lim = breakAt && breakAt[k] != null ? Math.min(reps, breakAt[k]) : reps;
+      var luckHit = !x.devour && !!(c.lucky || (luckyMask & (1 << k)));
+      for (var tr = 1; tr <= lim; tr++) {
         A.c += cv;
         if (ins === 'seize') A.c += 30; else if (ins === 'bellow') A.i += 4; else if (ins === 'sacrifice') A.i *= 2;
-        if (c.emo === 'fear') A.c += 50; else if (c.emo === 'cunning') A.i += 10; else if (c.emo === 'delight') A.i *= 1.5; else if (c.emo === 'lucky') A.i += 20;
+        if (luckHit) A.i += 20;
+        if (c.emo === 'fear') A.c += 50; else if (c.emo === 'cunning') A.i += 10; else if (c.emo === 'delight') A.i *= 1.5; else if (c.emo === 'lucky' && !luckHit) A.i += 20;
         for (j = 0; j < x.cardInfs.length; j++) { I = x.cardInfs[j]; I.d.card(I, c, A, x); }
+        if (ins === 'sacrifice' && sacRng && sacRng() < 0.25) {
+          if (broken) broken.push(c);
+          break;
+        }
       }
       if (steps) steps.push([cardName(c), A.c, A.i]);
     }
@@ -517,9 +531,10 @@ var SG_FACTORY = function () {
       if (I.emo === 'delight') A.i *= 1.5;
       if (steps) steps.push([I.d.n, A.c, A.i]);
     }
+    if (opts && opts.snap) snapPlay(opts.snap);
     return Math.floor(A.c * A.i + 1e-6);
   }
-  function applyGrowth(x) { for (var j = 0; j < x.growInfs.length; j++) x.growInfs[j].d.grow(x.growInfs[j], P); }
+  function applyGrowth(x, p) { var q = p || P; for (var j = 0; j < x.growInfs.length; j++) x.growInfs[j].d.grow(x.growInfs[j], q); }
 
   // ---------- Subsets ----------
   var maskCache = {};
@@ -568,8 +583,8 @@ var SG_FACTORY = function () {
     for (var j = 0; j < k && j <= draws; j++) { acc += t; t = q > 0 ? t * (draws - j) / (j + 1) * p / q : 0; }
     return Math.max(0, 1 - acc);
   }
-  function policyDiscard(hand, best, ref, deck, ptr, discards, x) {
-    var H = hand.length, D = deck.length - ptr, k, r, s, keep = best.mask, val = best.score;
+  function policyDiscard(hand, best, ref, deck, ptr, discards, x, desperate) {
+    var H = hand.length, D = deck.length - ptr, k, r, s, keep = best.mask, val = desperate ? 0 : best.score;
     var sc = [0, 0, 0, 0], rc = new Int8Array(15), ds = [0, 0, 0, 0], dr = new Int8Array(15);
     for (k = 0; k < H; k++) { var c = hand[k]; if (c.ins === 'chaos') continue; rc[c.r]++; for (s = 0; s < 4; s++) if (isSuit(c, s, x)) sc[s]++; }
     for (k = ptr; k < deck.length; k++) { var d = deck[k]; if (d.ins === 'chaos') continue; dr[d.r]++; for (s = 0; s < 4; s++) if (isSuit(d, s, x)) ds[s]++; }
@@ -587,13 +602,31 @@ var SG_FACTORY = function () {
     else if (tr && prs.length === 1) consider(Math.max(atLeast(1, dr[tr], D, dd) * ref.four, (1 - Math.exp(-0.1 * dd)) * ref.full), grp);
     else if (prs.length >= 2) { var o = 0; prs.forEach(function (q) { o += dr[q]; }); consider(atLeast(1, o, D, dd) * ref.full, grp); }
     else if (prs.length === 1) consider(Math.max((1 - Math.exp(-0.14 * dd)) * ref.two, atLeast(1, dr[prs[0]], D, dd) * ref.three), grp);
-    for (var lo = 1; lo <= 10; lo++) {
-      var miss = 0, pr = 1;
-      for (k = lo; k < lo + 5; k++) { r = k === 1 ? 14 : k; if (!rc[r]) { miss++; pr *= 1 - Math.pow(1 - Math.min(1, dr[r] / Math.max(1, D)), 4 * discards); } }
-      if (miss <= 2) (function (lo) {
-        var used = {};
-        consider(pr * ref.straight, maskOf(function (c) { var q = c.r === 14 && lo === 1 ? 1 : c.r; if (q >= lo && q < lo + 5 && !used[q]) { used[q] = 1; return true; } return false; }));
-      })(lo);
+    if (!x.leap) {
+      for (var lo = 15 - need; lo >= 1; lo--) {
+        var miss = 0, pr = 1;
+        for (k = lo; k < lo + need; k++) { r = k === 1 ? 14 : k; if (!rc[r]) { miss++; pr *= 1 - Math.pow(1 - Math.min(1, dr[r] / Math.max(1, D)), 4 * discards); } }
+        if (miss <= 2) (function (lo) {
+          var used = {};
+          consider(pr * ref.straight, maskOf(function (c) { var q = c.r === 14 && lo === 1 ? 1 : c.r; if (q >= lo && q < lo + need && !used[q]) { used[q] = 1; return true; } return false; }));
+        })(lo);
+      }
+    } else {
+      var stepsN = 1 << (need - 1);
+      for (var lo2 = 15 - need; lo2 >= 1; lo2--) {
+        for (var pat = stepsN - 1; pat >= 0; pat--) {
+          var rs = [lo2], cur = lo2, okPat = true;
+          for (k = 0; k < need - 1; k++) { cur += (pat & (1 << k)) ? 2 : 1; if (cur > 14) { okPat = false; break; } rs.push(cur); }
+          if (!okPat) continue;
+          var miss2 = 0, pr2 = 1;
+          for (k = 0; k < need; k++) { r = rs[k] === 1 ? 14 : rs[k]; if (!rc[r]) { miss2++; pr2 *= 1 - Math.pow(1 - Math.min(1, dr[r] / Math.max(1, D)), 4 * discards); } }
+          if (miss2 <= 2) (function (rs) {
+            var want = {}, used = {};
+            for (var q2 = 0; q2 < rs.length; q2++) want[rs[q2] === 1 ? 14 : rs[q2]] = 1;
+            consider(pr2 * ref.straight, maskOf(function (c) { if (want[c.r] && !used[c.r]) { used[c.r] = 1; return true; } return false; }));
+          })(rs);
+        }
+      }
     }
     var junk = [];
     for (k = 0; k < H; k++) if (!(keep & (1 << k)) && hand[k].ins !== 'lurk') junk.push(k);
@@ -610,23 +643,38 @@ var SG_FACTORY = function () {
   var SUIT_ORDER = [MOON, ROSE, SNOW, FEATHER], PLACE = [1, 3, 2, 0];
   function byRank(a, b) { return b.r - a.r || PLACE[a.s] - PLACE[b.s]; }
   function bySuit(a, b) { return (a.ins === 'chaos') - (b.ins === 'chaos') || PLACE[a.s] - PLACE[b.s] || b.r - a.r; }
+  function isSac(c) { return c.ins === 'sacrifice'; }
 
   // Plays the round out from an action. Returns {win, playsLeft, discardsLeft, score}.
-  function rollout(S, deck, act) {
-    var x = S.x.growInfs.length || S.x.infs.some(function (I) { return I.d.onDiscard; }) ? cloneCtx(S.x) : S.x;
-    var hand = S.hand, left = S.remaining, plays = S.plays, disc = S.discards, ptr = 0, got = 0;
+  function rollout(S, deck, act, sacRng) {
+    var hasSac = !!(sacRng && (S.hand.some(isSac) || deck.some(isSac)));
+    var x = S.x.growInfs.length || S.x.devour || hasSac || S.x.infs.some(function (I) { return I.d.onDiscard; }) ? cloneCtx(S.x) : S.x;
+    var hand = S.hand, left = S.remaining, plays = S.plays, disc = S.discards, ptr = 0, got = 0, snap = {};
     function drop(m) {
       var h = []; for (var k = 0; k < hand.length; k++) if (!(m & (1 << k))) h.push(hand[k]);
       while (h.length < S.handSize && ptr < deck.length) h.push(deck[ptr++]);
       hand = h.sort(byRank);
     }
-    function doPlay(m) { var s = scorePlay(pick(hand, m), x, plays, disc, lurkLeft(hand, m)); applyGrowth(x); left -= s; got += s; plays--; drop(m); }
+    function doPlay(m) {
+      var cs = pick(hand, m), broken = hasSac ? [] : null;
+      var s = scorePlay(cs, x, plays, disc, lurkLeft(hand, m), null, { rng: hasSac ? sacRng : null, broken: broken, snap: snap });
+      applyGrowth(x, snap);
+      if (x.devour && snap.insPlayed) {
+        x.nIns = Math.max(0, x.nIns - snap.insPlayed);
+        for (var q = 0; q < cs.length; q++) if ((snap.mask & (1 << q)) && cs[q].ins === 'chaos') x.nChaos = Math.max(0, x.nChaos - 1);
+      }
+      if (broken && broken.length) {
+        x.nIns = Math.max(0, x.nIns - broken.length);
+        if (S.fullSize) x.nShort += broken.length;
+      }
+      left -= s; got += s; plays--; drop(m);
+    }
     function doDisc(m) { var cs = pick(hand, m); x.infs.forEach(function (I) { if (I.d.onDiscard) I.d.onDiscard(I, cs, x); }); disc--; drop(m); }
     if (act.kind === 'play') doPlay(act.mask); else doDisc(act.mask);
     while (left > 0 && plays > 0 && hand.length) {
       var b = bestPlay(hand, x, plays, disc);
-      if (b.score < left && b.score < left * 0.5 && disc > 0 && !(x.keepDiscards && disc <= 2) && ptr < deck.length) {
-        var m = policyDiscard(hand, b, S.ref, deck, ptr, disc, x);
+      if (b.score < left && (plays === 1 || b.score < left * 0.5) && disc > 0 && !(x.keepDiscards && plays > 1 && disc <= 2) && ptr < deck.length) {
+        var m = policyDiscard(hand, b, S.ref, deck, ptr, disc, x, plays === 1);
         if (m) { doDisc(m); continue; }
       }
       doPlay(b.score >= left ? b.mask : pad(hand, b, x, plays, disc, S.ref, deck, ptr));
@@ -651,9 +699,11 @@ var SG_FACTORY = function () {
   // state: { hand, deck (unseen cards), levels, informants, allDeck, fullSize, remaining, plays, discards, handSize, discardInfo }
   function solve(state, opts) {
     opts = opts || {};
+    var hand = state.hand || [];
+    if (!hand.length) return { plays: [], options: [], sims: 0 };
     var budget = opts.ms || 1500, t0 = Date.now();
     var x = context({ levels: state.levels, informants: state.informants, deck: state.allDeck, fullSize: state.fullSize });
-    var hand = state.hand, plays = allPlays(hand, x, state.plays, state.discards);
+    var plays = allPlays(hand, x, state.plays, state.discards);
     plays.sort(function (a, b) { return b.score - a.score || a.n - b.n; });
     var tops = [], seen = {};
     for (var k = 0; k < plays.length && tops.length < 8; k++) if (!seen[plays[k].score + '|' + plays[k].type]) { seen[plays[k].score + '|' + plays[k].type] = 1; tops.push(plays[k]); }
@@ -662,18 +712,30 @@ var SG_FACTORY = function () {
     if (rem > 0 && tops[0].score >= rem) {
       // Already winning: prefer a winning play that doesn't risk a Sacrifice card, then the biggest margin.
       var wins = plays.filter(function (p) { return p.score >= rem; });
-      function risk(p) { return pick(hand, p.mask).filter(function (c) { return c.ins === 'sacrifice'; }).length; }
+      function risk(p) { return pick(hand, p.mask).filter(isSac).length; }
       wins.sort(function (a, b) { return risk(a) - risk(b) || b.score - a.score || a.n - b.n; });
-      out.options = [{ kind: 'play', mask: wins[0].mask, score: wins[0].score, type: wins[0].type, win: 1, sure: true }];
-      return out;
+      var w0 = wins[0], sureWin = risk(w0) === 0;
+      if (!sureWin) { // if even breaking every Sacrifice card on trigger 1 still wins, it's guaranteed
+        var cs0 = pick(hand, w0.mask), ba0 = {};
+        cs0.forEach(function (c, q) { if (c.ins === 'sacrifice') ba0[q] = 1; });
+        sureWin = scorePlay(cs0, x, state.plays, state.discards, lurkLeft(hand, w0.mask), null, { breakAt: ba0 }) >= rem;
+      }
+      if (sureWin) {
+        out.options = [{ kind: 'play', mask: w0.mask, score: w0.score, type: w0.type, win: 1, sure: true }];
+        return out;
+      }
     }
     if (rem <= 0) rem = Math.max(1, tops[0].score * 4);
-    var S = { x: x, hand: hand, remaining: rem, plays: state.plays, discards: state.discards, handSize: state.handSize, ref: reference(x, state.plays, state.discards) };
+    var S = { x: x, hand: hand, remaining: rem, plays: state.plays, discards: state.discards, handSize: state.handSize, fullSize: state.fullSize, ref: reference(x, state.plays, state.discards) };
     var rnd = rng(12345), acts = [], keyed = {};
     function add(kind, m, info) { if (m && !keyed[kind + m]) { keyed[kind + m] = 1; acts.push(Object.assign({ kind: kind, mask: m, n: 0, u: 0, w: 0, left: 0 }, info || {})); } }
     if (state.plays > 0) tops.slice(0, 6).forEach(function (p) {
       add('play', p.mask, { score: p.score, type: p.type });
-      add('play', pad(hand, p, x, state.plays, state.discards, S.ref, state.deck, 0), { score: p.score, type: p.type });
+      var pm = pad(hand, p, x, state.plays, state.discards, S.ref, state.deck, 0);
+      if (pm !== p.mask) {
+        var ps = scorePlay(pick(hand, pm), x, state.plays, state.discards, lurkLeft(hand, pm));
+        add('play', pm, { score: ps, type: P.type });
+      }
     });
     if (state.discards > 0 && state.deck.length) {
       var quick = shuffledSet(state.deck, rnd, 10), after = state.discards - 1;
@@ -685,7 +747,7 @@ var SG_FACTORY = function () {
       });
       one.sort(function (a, b) { return b.u - a.u; });
       one.slice(0, 10).forEach(function (o) { add('discard', o.m); });
-      add('discard', policyDiscard(hand, tops[0], S.ref, state.deck, 0, state.discards, x));
+      add('discard', policyDiscard(hand, tops[0], S.ref, state.deck, 0, state.discards, x, state.plays === 1));
       for (var s = 0; s < 4; s++) { // go for each suit
         var jm = 0, cnts = 0, ord = hand.map(function (c, q) { return q; }).filter(function (q) { return !isSuit(hand[q], s, x); }).sort(function (a, b) { return hand[a].r - hand[b].r; });
         for (var z2 = 0; z2 < ord.length && cnts < 5; z2++) { jm |= 1 << ord[z2]; cnts++; }
@@ -696,9 +758,9 @@ var SG_FACTORY = function () {
     for (var g = 0; g < stage.length && live.length; g++) {
       for (var it = 0; it < stage[g]; it++) {
         if (g > 0 && Date.now() - t0 > budget) break;
-        var dk = shuffled(state.deck, rng(seed++ * 7919));
+        var iterSeed = seed++ * 7919, dk = shuffled(state.deck, rng(iterSeed));
         for (k = 0; k < live.length; k++) {
-          var a = live[k], r = rollout(S, dk, a);
+          var a = live[k], r = rollout(S, dk, a, rng(iterSeed ^ 0x51A7));
           a.n++; a.w += r.win ? 1 : 0; a.left += r.win ? r.plays : 0;
           a.u += r.win ? 1 + 0.01 * (r.plays + (state.discardInfo ? r.disc : 0)) : 0.25 * Math.min(1, r.got / rem) * 0.2;
           out.sims++;
@@ -753,11 +815,32 @@ var SG_FACTORY = function () {
       var x = context({ levels: state.levels, informants: list, deck: state.allDeck, fullSize: state.fullSize });
       return scorePlay(pick(state.hand, mask), x, state.plays, state.discards, lurkLeft(state.hand, mask));
     }
-    var now = score(inf);
-    function isX(q) { return INF[q.key].mult || q.emo === 'delight'; }
-    var sorted = inf.filter(function (q) { return !isX(q); }).concat(inf.filter(isX));
-    var s = score(sorted);
-    return s > now ? { from: now, to: s, order: sorted } : null;
+    var now = score(inf), bestScore = now, bestOrder = null;
+    if (inf.length <= 6) {
+      (function perm(done, rest) {
+        if (!rest.length) {
+          var s = score(done);
+          if (s > bestScore) { bestScore = s; bestOrder = done.slice(); }
+          return;
+        }
+        for (var k = 0; k < rest.length; k++) perm(done.concat([rest[k]]), rest.slice(0, k).concat(rest.slice(k + 1)));
+      })([], inf);
+    } else {
+      var cur = inf.slice().sort(function (a, b) { return infTier(a) - infTier(b); });
+      var cs = score(cur);
+      if (cs > bestScore) { bestScore = cs; bestOrder = cur.slice(); }
+      var improved = true;
+      while (improved) {
+        improved = false;
+        for (var k = 0; k < cur.length - 1; k++) {
+          var t = cur[k]; cur[k] = cur[k + 1]; cur[k + 1] = t;
+          var s2 = score(cur);
+          if (s2 > bestScore) { bestScore = s2; bestOrder = cur.slice(); improved = true; }
+          else { cur[k + 1] = cur[k]; cur[k] = t; }
+        }
+      }
+    }
+    return bestOrder ? { from: now, to: bestScore, order: bestOrder } : null;
   }
 
   // ---------- Table Service: what is worth buying ----------
@@ -814,9 +897,17 @@ var SG_FACTORY = function () {
     return deck.map(function (c) { return { c: c, k: mix(seed, c.id) }; }).sort(function (a, b) { return a.k - b.k; }).map(function (q) { return q.c; });
   }
   function isMult(q) { return !!INF[q.key].mult || q.emo === 'delight'; }
-  function insertInf(list, q) { // adders go above the first multiplier, multipliers go last
-    var l = list.slice(), k = l.length;
-    if (!isMult(q)) for (k = 0; k < l.length && !isMult(l[k]); k++);
+  function addsInt(q) {
+    if (q.emo === 'cunning') return true;
+    var d = INF[q.key];
+    if (d.mult || !d.end) return false;
+    var lbl = (d.cur && d.cur[0] && d.cur[0][0]) || (d.v && d.v[0] && d.v[0][0]) || '';
+    return lbl.indexOf('Integrity') >= 0 && lbl.indexOf('×') < 0;
+  }
+  function infTier(q) { return !isMult(q) ? 0 : addsInt(q) ? 1 : 2; }
+  function insertInf(list, q) { // pure adders -> mixed add+mult -> pure multipliers
+    var l = list.slice(), t = infTier(q), k = 0;
+    while (k < l.length && infTier(l[k]) <= t) k++;
     l.splice(k, 0, q);
     return l;
   }
@@ -873,6 +964,7 @@ var SG_FACTORY = function () {
     var ctx = function () { return context({ levels: R.levels, informants: R.infs, deck: R.deck, fullSize: R.full }); };
     var x = ctx(), deck = ordered(R.deck, seed), hand = deck.slice(0, R.handSize).sort(byRank), ptr = hand.length;
     var left = target, plays = Math.max(1, R.plays), disc = Math.max(0, R.discards), got = 0, used = 0, ref = reference(x, plays, disc);
+    var sacRng = rng(seed * 1013 + 7), snap = {};
     function keepTotals() { R.infs = R.infs.map(function (q, k) { return { key: q.key, v: q.v, cur: x.infs[k].cur.slice(), emo: q.emo, n2: q.n2 }; }); }
     function refresh() { keepTotals(); x = ctx(); }
     function drop(m) {
@@ -883,20 +975,31 @@ var SG_FACTORY = function () {
     while (left > 0 && plays > 0 && hand.length) {
       var b = bestPlay(hand, x, plays, disc), b2 = null;
       if (R.seals.length && b.score < left && (b2 = trySuitSeal(R, x, hand, b, left, plays, disc))) { b = b2; refresh(); }
-      if (b.score < left && b.score < left * 0.5 && disc > 0 && !(x.keepDiscards && disc <= 2) && ptr < deck.length) {
-        var dm = policyDiscard(hand, b, ref, deck, ptr, disc, x);
+      if (b.score < left && (plays === 1 || b.score < left * 0.5) && disc > 0 && !(x.keepDiscards && plays > 1 && disc <= 2) && ptr < deck.length) {
+        var dm = policyDiscard(hand, b, ref, deck, ptr, disc, x, plays === 1);
         if (dm) { var cs = pick(hand, dm); x.infs.forEach(function (I) { if (I.d.onDiscard) I.d.onDiscard(I, cs, x); }); disc--; drop(dm); continue; }
       }
       if (R.seals.length && b.score < left && stampSeals(R, hand, b)) { refresh(); b = bestPlay(hand, x, plays, disc); }
       var m = b.score >= left ? b.mask : pad(hand, b, x, plays, disc, ref, deck, ptr);
-      var s = scorePlay(pick(hand, m), x, plays, disc, lurkLeft(hand, m)), t = P.type, up = 0;
-      applyGrowth(x);
+      var played = pick(hand, m), hasSac = played.some(isSac), broken = hasSac ? [] : null;
+      var s = scorePlay(played, x, plays, disc, lurkLeft(hand, m), null, { rng: hasSac ? sacRng : null, broken: broken, snap: snap }), t = snap.type, up = 0, dirty = false;
+      applyGrowth(x, snap);
+      if (x.devour && snap.insPlayed) {
+        for (var q = 0; q < played.length; q++) if ((snap.mask & (1 << q)) && played[q].ins) { played[q].ins = ''; dirty = true; }
+      }
+      if (broken && broken.length) {
+        var dead = {};
+        broken.forEach(function (c) { dead[c.id] = 1; });
+        R.deck = R.deck.filter(function (c) { return !dead[c.id]; });
+        dirty = true;
+      }
       R.infs.forEach(function (q) {
         if (q.key === 'fortune' && mix(seed + 77, used * 31 + 5) / 4294967296 < 0.25) up++;
         if (q.key === 'favoured' && t === P2) { q.n2 = (q.n2 || 0) + 1; if (q.n2 % 4 === 0) up++; }
       });
       left -= s; got += s; plays--; used++; drop(m);
-      if (up) { R.levels[t] += up; refresh(); }
+      if (up) { R.levels[t] += up; dirty = true; }
+      if (dirty) refresh();
     }
     keepTotals();
     var end = { discards: disc, playsUsed: used };
@@ -904,7 +1007,7 @@ var SG_FACTORY = function () {
     return { win: left <= 0, plays: plays, got: got };
   }
   function start(B) {
-    var own = B.seals.length || B.infs.some(function (q) { return q.key === 'summoner'; });
+    var own = B.seals.length || B.infs.some(function (q) { return q.key === 'summoner' || q.key === 'devouring'; }) || B.deck.some(isSac);
     return { levels: B.levels.slice(), infs: B.infs.map(function (q) { return Object.assign({}, q); }), seals: B.seals.slice(), deck: own ? B.deck.map(function (c) { return Object.assign({}, c); }) : B.deck, full: B.full, handSize: B.handSize, plays: B.plays, discards: B.discards };
   }
   // u weighs near rounds more, because later rounds will also have later purchases behind them.
@@ -1008,15 +1111,15 @@ var SG_FACTORY = function () {
   function cardName(c) { return c.ins === 'chaos' ? 'Chaos card' : rankName(c.r) + ' ' + SUITS[c.s]; }
 
   function explain(state, mask) {
-    var x = context({ levels: state.levels, informants: state.informants, deck: state.allDeck, fullSize: state.fullSize }), steps = [];
-    var s = scorePlay(pick(state.hand, mask), x, state.plays, state.discards, lurkLeft(state.hand, mask), steps);
-    return { score: s, type: P.type, steps: steps, scoring: P.mask };
+    var x = context({ levels: state.levels, informants: state.informants, deck: state.allDeck, fullSize: state.fullSize }), steps = [], snap = {};
+    var s = scorePlay(pick(state.hand, mask), x, state.plays, state.discards, lurkLeft(state.hand, mask), steps, { snap: snap });
+    return { score: s, type: snap.type, steps: steps, scoring: snap.mask };
   }
   // Update the running totals on growing Informants after a real play / discard / round.
   function afterPlay(state, mask) {
-    var x = context({ levels: state.levels, informants: state.informants, deck: state.allDeck, fullSize: state.fullSize });
-    scorePlay(pick(state.hand, mask), x, state.plays, state.discards, lurkLeft(state.hand, mask));
-    applyGrowth(x);
+    var x = context({ levels: state.levels, informants: state.informants, deck: state.allDeck, fullSize: state.fullSize }), snap = {};
+    scorePlay(pick(state.hand, mask), x, state.plays, state.discards, lurkLeft(state.hand, mask), null, { snap: snap });
+    applyGrowth(x, snap);
     return x.infs.map(function (I) { return I.cur; });
   }
   function afterDiscard(state, mask) {
@@ -1028,22 +1131,59 @@ var SG_FACTORY = function () {
   // ---------- The game gave a different score: which one thing (or level plus running total) would explain it exactly? ----------
   function diagnose(state, mask, actual) {
     var out = [], hand = state.hand, infs = state.informants;
-    function score(h, list, levels) {
+    function score(h, list, levels, opts) {
       var x = context({ levels: levels || state.levels, informants: list || infs, deck: state.allDeck, fullSize: state.fullSize });
-      return scorePlay(pick(h || hand, mask), x, state.plays, state.discards, lurkLeft(h || hand, mask));
+      return scorePlay(pick(h || hand, mask), x, state.plays, state.discards, lurkLeft(h || hand, mask), null, opts);
     }
     function withCard(k, f) { return hand.map(function (c, q) { return q === k ? Object.assign({}, c, f) : c; }); }
     function withInf(k, f) { return infs.map(function (c, q) { return q === k ? Object.assign({}, c, f) : c; }); }
     function hit(o, s) { if (s === actual) out.push(o); }
-    var type = (score(), P.type), luck = infs.some(function (q) { return q.key === 'fortune'; });
+    var x0 = context({ levels: state.levels, informants: infs, deck: state.allDeck, fullSize: state.fullSize });
+    var playedCards = pick(hand, mask), lurk0 = lurkLeft(hand, mask), snap0 = {};
+    scorePlay(playedCards, x0, state.plays, state.discards, lurk0, null, { snap: snap0 });
+    var type = snap0.type, luck = infs.some(function (q) { return q.key === 'fortune'; });
+    // Check Sacrifice cards shattering mid-play and skipping remaining retriggers.
+    if (!x0.devour && x0.againInfs.length) {
+      var sacList = [];
+      playedCards.forEach(function (c, k) {
+        if (!(snap0.mask & (1 << k)) || c.ins !== 'sacrifice') return;
+        var reps = 1;
+        for (var j = 0; j < x0.againInfs.length; j++) reps += x0.againInfs[j].d.again(x0.againInfs[j], c, x0);
+        if (reps > 1) sacList.push({ k: k, c: c, reps: reps });
+      });
+      if (sacList.length) {
+        var tryBreak = function (brks) {
+          var ba = {};
+          brks.forEach(function (b) { ba[b.k] = b.t; });
+          if (scorePlay(playedCards, x0, state.plays, state.discards, lurk0, null, { breakAt: ba }) !== actual) return;
+          if (brks.length === 1) {
+            var b = brks[0], skip = b.reps - b.t;
+            out.push({ kind: 'sacrificeBroke', id: b.c.id, card: cardName(b.c), triggers: b.t, of: b.reps,
+              note: cardName(b.c) + ' [sacrifice] shattered after trigger ' + b.t + ' of ' + b.reps + ', skipping its remaining retrigger' + (skip > 1 ? 's' : '') });
+          } else {
+            out.push({ kind: 'sacrificeBroke', id: brks[0].c.id, ids: brks.map(function (b) { return b.c.id; }),
+              card: brks.map(function (b) { return cardName(b.c); }).join(' & '), triggers: brks[0].t, of: brks[0].reps,
+              breaks: brks.map(function (b) { return { id: b.c.id, card: cardName(b.c), triggers: b.t, of: b.reps }; }),
+              note: brks.map(function (b) { return cardName(b.c) + ' (after trigger ' + b.t + '/' + b.reps + ')'; }).join(' and ') + ' shattered, skipping remaining retriggers' });
+          }
+        };
+        sacList.forEach(function (s) { for (var t = 1; t < s.reps; t++) tryBreak([{ k: s.k, c: s.c, t: t, reps: s.reps }]); });
+        if (sacList.length > 1) (function combo(idx, chosen) {
+          if (idx === sacList.length) { if (chosen.length > 1) tryBreak(chosen); return; }
+          var s = sacList[idx];
+          combo(idx + 1, chosen);
+          for (var t = 1; t < s.reps; t++) combo(idx + 1, chosen.concat([{ k: s.k, c: s.c, t: t, reps: s.reps }]));
+        })(0, []);
+      }
+    }
     // The first running total for Informant k that gives the real score, and what its card shows after the play.
     function total(k, j, levels) {
       var q = infs[k], d = INF[q.key], step = d.mult ? 0.05 : 1, top = d.mult ? 8 : 400;
       for (var v = d.mult ? 1 : 0; v <= top; v = r2(v + step)) {
         if (v === q.cur[j]) continue;
-        var c = q.cur.slice(); c[j] = v; var list = withInf(k, { cur: c });
-        if (score(null, list, levels) !== actual) continue;
-        var I = { v: q.v, cur: c.slice() }; if (d.grow) d.grow(I, P);
+        var c = q.cur.slice(); c[j] = v; var list = withInf(k, { cur: c }), sn = {};
+        if (score(null, list, levels, { snap: sn }) !== actual) continue;
+        var I = { v: q.v, cur: c.slice() }; if (d.grow) d.grow(I, sn);
         return { value: v, now: I.cur[j] };
       }
       return null;
@@ -1055,7 +1195,7 @@ var SG_FACTORY = function () {
       if (!played) { if (c.ins !== 'lurk') hit({ kind: 'held', id: c.id, ins: 'lurk' }, score(withCard(k, { ins: 'lurk' }))); else hit({ kind: 'held', id: c.id, ins: '' }, score(withCard(k, { ins: '' }))); return; }
       ['', 'fear', 'cunning', 'delight'].forEach(function (e) { if (e !== c.emo) hit({ kind: 'cardEmo', id: c.id, emo: e }, score(withCard(k, { emo: e }))); });
       ['', 'seize', 'bellow', 'sacrifice'].forEach(function (e) { if (e !== c.ins && c.ins !== 'chaos') hit({ kind: 'cardIns', id: c.id, ins: e }, score(withCard(k, { ins: e }))); });
-      if (c.ins === 'chance') hit({ kind: 'lucky', id: c.id }, score(withCard(k, { emo: 'lucky' })));
+      if (c.ins === 'chance') hit({ kind: 'lucky', id: c.id }, score(withCard(k, { lucky: true })));
     });
     [-2, -1, 1, 2].forEach(function (d) { if (state.levels[type] + d < 1) return; var l = raised(d); hit({ kind: 'level', hand: type, level: l[type], luck: luck && d === 1 }, score(null, null, l)); });
     infs.forEach(function (q, k) {
@@ -1065,6 +1205,29 @@ var SG_FACTORY = function () {
       });
       if (d.chk) for (var v = 0.5; v <= 20; v += 0.5) if (v !== q.v[0] && score(null, withInf(k, { v: [v] })) === actual) { out.push({ kind: 'v', inf: k, j: 0, value: v }); break; }
     });
+    // Deck-count drift when deck-counting Informants are active (Chaos Crown, The Lurker, Assassin).
+    function scoreWithCount(field, val) {
+      var xc = cloneCtx(x0); xc[field] = val;
+      return scorePlay(playedCards, xc, state.plays, state.discards, lurk0);
+    }
+    if (infs.some(function (q) { return q.key === 'chaoscrown'; })) {
+      for (var nc = 0; nc <= 20; nc++) if (nc !== x0.nChaos && scoreWithCount('nChaos', nc) === actual) {
+        out.push({ kind: 'deckCount', field: 'nChaos', from: x0.nChaos, value: nc, note: 'Deck has ' + nc + ' Chaos card' + (nc === 1 ? '' : 's') + ' (helper has ' + x0.nChaos + ')' });
+        break;
+      }
+    }
+    if (infs.some(function (q) { return q.key === 'lurker'; })) {
+      for (var ni = 0; ni <= 60; ni += 2) if (Math.floor(ni / 2) !== Math.floor(x0.nIns / 2) && scoreWithCount('nIns', ni) === actual) {
+        out.push({ kind: 'deckCount', field: 'nIns', from: x0.nIns, value: ni, note: 'Deck has ' + ni + '–' + (ni + 1) + ' Insignia cards (helper has ' + x0.nIns + ')' });
+        break;
+      }
+    }
+    if (infs.some(function (q) { return q.key === 'assassin'; })) {
+      for (var ns = 0; ns <= 30; ns++) if (ns !== x0.nShort && scoreWithCount('nShort', ns) === actual) {
+        out.push({ kind: 'deckCount', field: 'nShort', from: x0.nShort, value: ns, note: 'Deck is ' + ns + ' card' + (ns === 1 ? '' : 's') + ' short of full (helper has ' + x0.nShort + ')' });
+        break;
+      }
+    }
     if (infs.length > 1 && infs.length < 7) (function perm(done, rest) {
       if (out.some(function (o) { return o.kind === 'order'; })) return;
       if (!rest.length) { if (score(null, done) === actual) out.push({ kind: 'order', order: done.map(function (q) { return infs.indexOf(q); }) }); return; }
@@ -1077,18 +1240,48 @@ var SG_FACTORY = function () {
     // Nothing alone explains it: a level that went up unnoticed together with one running total that is off.
     if (!out.length) [1, 2].forEach(function (d) {
       infs.forEach(function (q, k) {
-        if (!INF[q.key].mult) (INF[q.key].cur || []).forEach(function (u, j) {
+        (INF[q.key].cur || []).forEach(function (u, j) {
           var l = raised(d), t = total(k, j, l); if (t) out.push({ kind: 'both', hand: type, level: l[type], luck: luck && d === 1, inf: k, j: j, value: t.value, now: t.now });
         });
       });
     });
-    return out.sort(function (a, b) { return !!b.luck - !!a.luck; }); // Fortune Crown makes a raised level the likeliest reason
+    return out.sort(function (a, b) { return ((b.kind === 'sacrificeBroke') - (a.kind === 'sacrificeBroke')) || (!!b.luck - !!a.luck); });
   }
 
-  return { HANDS: HANDS, diagnose: diagnose, SUIT_ORDER: SUIT_ORDER, bySuit: bySuit, SUITS: SUITS, INF: INF, SEALS: SEALS, solve: solve, explain: explain, sealTip: sealTip, orderTip: orderTip,
+  // Nearest reachable (Chips, Integrity) factorization of an unexplained score compared to predicted (C, I).
+  function explainGap(state, mask, actual) {
+    if (!(actual > 0)) return null;
+    var x = context({ levels: state.levels, informants: state.informants, deck: state.allDeck, fullSize: state.fullSize });
+    var pred = scorePlay(pick(state.hand, mask), x, state.plays, state.discards, lurkLeft(state.hand, mask));
+    var predC = A.c, predI = A.i, best = null, bestCost = Infinity;
+    function tryPair(c, i) {
+      if (!(c >= 1 && i > 0) || Math.floor(c * i + 1e-6) !== actual) return;
+      var cost = Math.abs(Math.log(c / Math.max(1, predC))) + Math.abs(Math.log(i / Math.max(0.5, predI)));
+      if (Math.abs(i - Math.round(i)) < 1e-6) cost -= 0.05;
+      if (Math.abs((i % 1) - (predI % 1)) < 1e-6) cost -= 0.02;
+      if (c === predC || Math.abs(i - predI) < 1e-6) cost -= 0.03;
+      if (cost < bestCost) { bestCost = cost; best = { c: c, i: i }; }
+    }
+    var lim = Math.floor(Math.sqrt(actual));
+    for (var d = 1; d <= lim; d++) if (actual % d === 0) { tryPair(actual / d, d); tryPair(d, actual / d); }
+    var maxHalf = Math.min(2000, Math.max(400, Math.ceil(predI * 8)));
+    for (var h2 = 1; h2 <= maxHalf; h2++) {
+      var hi = h2 / 2, hc = Math.ceil(actual / hi - 1e-9);
+      tryPair(hc, hi);
+    }
+    if (predI > 0) tryPair(Math.ceil(actual / predI - 1e-9), predI);
+    if (predC > 0) { tryPair(predC, r2(actual / predC)); tryPair(predC, r2(Math.ceil(actual * 20 / predC) / 20)); }
+    if (!best) return null;
+    var nearC = best.c, nearI = r2(best.i), dC = nearC - predC, dI = r2(nearI - predI), ratioI = predI ? r2(nearI / predI) : 0;
+    var sDC = (dC >= 0 ? '+' : '') + dC, sDI = (dI >= 0 ? '+' : '') + dI;
+    return { actual: actual, predicted: pred, predC: predC, predI: r2(predI), nearC: nearC, nearI: nearI, dC: dC, dI: dI, ratioI: ratioI,
+      summary: 'Actual ' + actual + ' ≈ ' + nearC + ' × ' + nearI + ' vs predicted ' + predC + ' × ' + r2(predI) + ' (Chips ' + sDC + ', Integrity ' + sDI + ' / ×' + ratioI + ')' };
+  }
+
+  return { HANDS: HANDS, diagnose: diagnose, explainGap: explainGap, SUIT_ORDER: SUIT_ORDER, bySuit: bySuit, SUITS: SUITS, INF: INF, SEALS: SEALS, solve: solve, explain: explain, sealTip: sealTip, orderTip: orderTip,
     shop: shop, offerNote: offerNote, applyItems: applyItems, insertInf: insertInf, ADJ: ADJ, EMO_COST: EMO_COST, OTHER_SEALS: OTHER_SEALS, SEAL_PRICE: SEAL_PRICE,
     afterPlay: afterPlay, afterDiscard: afterDiscard, rankName: rankName, cardName: cardName, byRank: byRank, bits: bits, pick: pick,
-    _test: { context: context, scorePlay: scorePlay, bestPlay: bestPlay, P: P, simRun: simRun, simRound: simRound, start: start } };
+    _test: { context: context, scorePlay: scorePlay, bestPlay: bestPlay, P: P, simRun: simRun, simRound: simRound, start: start, policyDiscard: policyDiscard, reference: reference, rollout: rollout } };
 };
 var SG = SG_FACTORY(); // kept as a factory so the page can start the same code in a worker
 if (typeof module !== 'undefined') module.exports = SG;
@@ -1733,8 +1926,13 @@ var SGV_FACTORY = function () {
       return;
     }
     G.notes = G.notes.filter(function (q) { return !q.diff; }).slice(-3); // the new difference includes whatever was still open, so correcting both would count it twice
-    var L = G.last, d = { actual: actual, predicted: L.predicted, type: L.type, cards: L.cards, plays: L.plays, discards: L.discards, levels: L.levels, informants: L.informants };
-    var n = { diff: d, play: L.id, hand: L.st.hand, infs: L.st.informants, fix: SG.diagnose(L.st, L.mask, actual) };
+    var L = G.last, ex = SG.explain(L.st, L.mask), fix = SG.diagnose(L.st, L.mask, actual), gap = fix.length ? null : SG.explainGap(L.st, L.mask, actual);
+    var dk = L.st.allDeck || [], nChaos = 0, nIns = 0;
+    dk.forEach(function (c) { if (c.ins) nIns++; if (c.ins === 'chaos') nChaos++; });
+    var deckCounts = { total: dk.length, fullSize: L.st.fullSize, nChaos: nChaos, nIns: nIns, nShort: L.st.fullSize ? Math.max(0, L.st.fullSize - dk.length) : 0 };
+    var d = { actual: actual, predicted: L.predicted, type: L.type, cards: L.cards, plays: L.plays, discards: L.discards, levels: L.levels, informants: L.informants,
+      explain: ex, informantDetails: L.st.informants, deckCounts: deckCounts, diagnose: fix, explainGap: gap, lastVision: lastVision };
+    var n = { diff: d, play: L.id, hand: L.st.hand, infs: L.st.informants, fix: fix, gap: gap };
     G.notes.push(n); autoFix(n);
   }
   // Levels and running totals change without me seeing it, so if one of those is the only reason left, correct it without asking.
@@ -1834,7 +2032,7 @@ var SGV_FACTORY = function () {
       if (q.info) nt += '<div class="notice"><span>' + q.info + '</span></div>';
       if (q.msg) nt += '<div class="notice"><span>' + q.msg + '</span></div>';
       if (q.diff && q.done != null) nt += '<div class="notice"><span>The game gave ' + num(q.diff.actual) + ' for your ' + q.diff.type + ', not the ' + num(q.diff.predicted) + ' I expected, so I corrected my numbers: ' + fixText(q.fix[q.done], q) + '.</span><button data-unfix="' + k + '">That’s not right</button><button data-copy="' + k + '">Copy details</button></div>';
-      else if (q.diff) nt += '<div class="notice ask"><span>The game gave ' + num(q.diff.actual) + ' for your ' + q.diff.type + ' (' + q.diff.cards.join(', ') + '); I expected ' + num(q.diff.predicted) + '. ' + (q.fix && q.fix.length === 1 ? 'This would explain it exactly. If it’s true, click it and I’ll remember it:' : q.fix && q.fix.length ? 'Any one of these would explain it exactly. Pick the one that’s true and I’ll remember it:' : 'I can’t find a simple reason. Check your Informants, the “Current” numbers on their cards and your hand levels.') + '</span>' +
+      else if (q.diff) nt += '<div class="notice ask"><span>The game gave ' + num(q.diff.actual) + ' for your ' + q.diff.type + ' (' + q.diff.cards.join(', ') + '); I expected ' + num(q.diff.predicted) + '. ' + (q.fix && q.fix.length === 1 ? 'This would explain it exactly. If it’s true, click it and I’ll remember it:' : q.fix && q.fix.length ? 'Any one of these would explain it exactly. Pick the one that’s true and I’ll remember it:' : (q.gap ? q.gap.summary + '. ' : '') + 'Check your Informants, the “Current” numbers on their cards and your hand levels.') + '</span>' +
         '<div class="row">' + (q.fix || []).slice(0, 12).map(function (f, z) { return '<button data-fix="' + k + ',' + z + '">' + fixText(f, q) + '</button>'; }).join('') + '<button data-copy="' + k + '">Copy details</button><button data-keep="' + k + '">Ignore</button></div></div>';
       if (q.moved) nt += '<div class="notice ask"><span>' + q.moved.map(card).filter(Boolean).map(SG.cardName).join(', ') + ' left your hand. What happened?</span><div class="row"><button data-moved="play">I played them</button><button data-moved="discard">I discarded them</button><button data-moved="none">Neither, just fix my hand</button></div></div>';
       if (q.which != null && card(q.which) && G.hand.indexOf(q.which) >= 0 && others(card(q.which)).length) nt += '<div class="notice ask"><span>You have more than one ' + SG.cardName(card(q.which)) + '. Which one is in your hand?</span><div class="row">' + [card(q.which)].concat(others(card(q.which))).map(function (c) { return '<button data-which="' + k + ',' + c.id + '">' + kindOf(c) + '</button>'; }).join('') + '</div></div>';
@@ -1908,6 +2106,11 @@ var SGV_FACTORY = function () {
     if (f.kind === 'cardEmo') return n + (f.emo ? ' has ' + E(f.emo) : ' has no emotion');
     if (f.kind === 'cardIns') return n + (f.ins ? ' has ' + N(f.ins) : ' has no Insignia');
     if (f.kind === 'held') return n + ' (kept in hand) ' + (f.ins ? 'has Lurk' : 'has no Lurk');
+    if (f.kind === 'sacrificeBroke') {
+      var alive = (f.ids || (f.id != null ? [f.id] : [])).some(function (id) { return !!card(id); });
+      return f.note + (alive ? ' (remove destroyed card)' : '');
+    }
+    if (f.kind === 'deckCount') return f.note;
     if (f.kind === 'lucky') return 'The Chance on ' + n + ' triggered';
     var lvl = f.level && SG.HANDS[f.hand].name + ' was level ' + f.level + (f.luck ? ' (Fortune Crown)' : ''), cur = I + (f.now != null && f.now !== f.value ? ' showed ' + f.now + ' after this play' : ' was at ' + f.value);
     if (f.kind === 'level') return lvl;
@@ -1924,6 +2127,17 @@ var SGV_FACTORY = function () {
     if (f.kind === 'cardEmo' && c) c.emo = f.emo;
     if ((f.kind === 'cardIns' || f.kind === 'held') && c) { c.ins = f.ins; yours(c); }
     if (/^(level|cur|both)$/.test(f.kind)) change(f, note);
+    if (f.kind === 'sacrificeBroke') {
+      var bids = f.ids || (f.id != null ? [f.id] : []);
+      bids.forEach(function (id) { if (card(id)) destroy(id); });
+      G.notes = G.notes.filter(function (q) { return q.kill == null || bids.indexOf(q.kill) < 0; });
+    }
+    if (f.kind === 'deckCount') {
+      if (f.field === 'nChaos' && f.value > f.from) {
+        for (var ci = f.from; ci < f.value; ci++) G.deck.push({ id: G.nextId++, r: 2, s: 0, ins: 'chaos', emo: '' });
+        G.full = Math.max(G.full, G.deck.length);
+      } else if (f.field === 'nShort') G.full = G.deck.length + f.value;
+    }
     if (f.kind === 'v' && q) q.v[f.j] = f.value;
     if (f.kind === 'order') { var ks = f.order.map(function (t) { return old[t].key; }); G.infs.sort(function (a, b) { return ks.indexOf(a.key) - ks.indexOf(b.key); }); }
     if (f.kind === 'missing') { var d = SG.INF[f.key]; G.infs = SG.insertInf(G.infs, { key: f.key, v: d.v.map(function (t) { return t[1]; }), cur: (d.cur || []).map(function (t) { return t[1]; }), emo: '' }); adjust(f.key, 1); }
@@ -2128,7 +2342,16 @@ var SGV_FACTORY = function () {
   }
 
   // ---------- Reading the screen ----------
-  var vw = null, vwait = null, stream = null, video = null, ticker = null, seenSig = '', seenN = 0, lastSig = '', upIds = [], shopMem = [], still = { v: null, n: 0 }, liveScore = null, readText = '', readKind = '', blind = 0, said = '', oddSig = '', oddN = 0, insMem = {}, insAt = [], aim = { n: 0 }, late = null, outKey = '';
+  var vw = null, vwait = null, stream = null, video = null, ticker = null, seenSig = '', seenN = 0, lastSig = '', upIds = [], shopMem = [], still = { v: null, n: 0 }, liveScore = null, readText = '', readKind = '', blind = 0, said = '', oddSig = '', oddN = 0, insMem = {}, insAt = [], aim = { n: 0 }, late = null, outKey = '', lastVision = null;
+  function visionSummary(r) {
+    if (!r) return null;
+    var o = { kind: r.kind || '', full: !!r.full };
+    if (r.err) o.err = r.err;
+    if (r.num) o.num = r.num;
+    if (r.kind === 'hand') { o.holes = r.holes || 0; o.cards = (r.cards || []).map(function (c) { return { r: c.r, s: c.s, ins: c.ins, up: !!c.up, sure: !!c.sure }; }); }
+    else if (r.kind === 'shop') o.offers = (r.offers || []).map(function (q) { return q ? { key: q.key, price: q.price } : null; });
+    return o;
+  }
   function drawReader() {
     $('watch').textContent = stream ? 'Stop watching' : 'Watch my screen'; $('watch').className = stream ? '' : 'main';
     if (readText) { $('readMsg').textContent = readText; $('readMsg').className = readKind; }
@@ -2137,7 +2360,7 @@ var SGV_FACTORY = function () {
   function look(img, screen, frame, cb) { // runs the reader in its own worker
     if (!vw) {
       vw = new Worker(URL.createObjectURL(new Blob(['var SGV=(' + SGV_FACTORY.toString() + ')();onmessage=function(e){var r;try{r=SGV.read(e.data.img,e.data.screen,e.data.frame)}catch(x){r={kind:"",err:String(x)}}postMessage(r)}'], { type: 'text/javascript' })));
-      vw.onmessage = function (e) { var f = vwait; vwait = null; if (f) f(e.data); };
+      vw.onmessage = function (e) { var f = vwait; vwait = null; if (e.data && (e.data.kind || e.data.err)) lastVision = visionSummary(e.data); if (f) f(e.data); };
       vw.onerror = function () { vwait = null; vw = null; say('I couldn’t start the screen reader. Add your cards by hand instead.', 'bad'); };
     }
     vwait = cb;
@@ -2604,7 +2827,7 @@ var SGV_FACTORY = function () {
   if (G.infs.length > G.maxInf) G.got.forEach(function (g) { var m = g.kind === 'inf' && g.note && /you paid (\d+)/.exec(g.note); if (m && g.o.price > +m[1]) { G.sold = g.o.price - m[1]; delete g.note; } });
   var latest = G.last && G.notes.find(function (q) { return q.diff && q.play === G.last.id; });
   if (latest) G.notes = G.notes.filter(function (q) { return !q.diff || q === latest; });
-  if (latest && latest.done == null && !latest.asked) { if (!(latest.fix && latest.fix.length)) latest.fix = SG.diagnose(G.last.st, G.last.mask, latest.diff.actual); autoFix(latest); } // a newer version may know the reason
+  if (latest && latest.done == null && !latest.asked) { if (!(latest.fix && latest.fix.length)) latest.fix = SG.diagnose(G.last.st, G.last.mask, latest.diff.actual); latest.gap = latest.fix.length ? null : SG.explainGap(G.last.st, G.last.mask, latest.diff.actual); autoFix(latest); } // a newer version may know the reason
   changed();
 })();
 </script>

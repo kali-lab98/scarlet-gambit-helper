@@ -147,5 +147,111 @@ console.log('--- The One Pair that scored 12,900 instead of 9,184 (2026-12-23) -
   eq('What the helper expected with the old numbers', score('KS 6R 6S 4S', { lv: { 1: 2 }, inf: five.map(q => q.key === 'solitary' ? { ...q, cur: [12] } : q) }), 9184);
   eq('A new Solitary Crown starts at 5', SG.INF.solitary.cur[0][1], 5);
 }
+
+console.log('--- The Flush that scored 8,274 instead of 16,353 (2026-12-26: Sacrifice shatter on Encore) ---');
+{
+  const hand = cards('KR:sacrifice JR 5R 4R 3R'), all = (1 << hand.length) - 1;
+  const infs = [inf('elite'), inf('pair'), inf('privileged', { emo: 'cunning' }), inf('encore'), inf('chaoscrown', { emo: 'delight' })];
+  const st = { hand, deck: [], allDeck: [], fullSize: 52, levels: lv({ 1: 2, 5: 2 }), informants: infs, plays: 4, discards: 2, handSize: 8 };
+  const x = context({ levels: st.levels, informants: infs, deck: [], fullSize: 52 });
+  eq('Predicted Flush L2 with Encore + Sacrifice', SG.explain(st, all).score, 16353);
+  eq('K Rose shattering after trigger 1 gives 8,274', scorePlay(hand, x, 4, 2, 0, null, { breakAt: { 0: 1 } }), 8274);
+  const broken = [];
+  eq('rng < 0.25 shatters K Rose on trigger 1 and stops retrigger', scorePlay(hand, x, 4, 2, 0, null, { rng: () => 0.1, broken }), 8274);
+  eq('broken list records shattered K Rose', broken.length === 1 && broken[0].id === hand[0].id, true);
+  const why = SG.diagnose(st, all, 8274);
+  eq('diagnose identifies sacrificeBroke as the sole cause', why.length === 1 && why[0].kind === 'sacrificeBroke', true);
+  eq('sacrificeBroke reports trigger 1 of 2 on K Rose', why[0].card === 'K Rose' && why[0].triggers === 1 && why[0].of === 2, true);
+  const gap = SG.explainGap(st, all, 8274);
+  eq('explainGap identifies 197 x 42 (dC -40, dI -27)', gap.nearC === 197 && gap.nearI === 42 && gap.dC === -40 && gap.dI === -27, true);
+}
+
+console.log('--- Phase 1 engine fixes ---');
+{
+  // 1. Last-play discard blind spot: plays=1, b.score >= 0.5*left but < left, discarding finds winning flush
+  const hand = cards('AR KR QR 9R 8S 8F 4S 2F').sort(SG.byRank); // best play is Pair of 8s (92), target 150 (92 >= 75!)
+  const rest = cards('2R 3R 5R 6R 7R 10R JR');
+  const x = context({ levels: lv(), informants: [], deck: hand.concat(rest), fullSize: 52 });
+  const S = { x, hand, remaining: 150, plays: 1, discards: 2, handSize: 8, fullSize: 52, ref: SG._test.reference(x, 1, 2) };
+  // Starting from a 1-card discard, on plays=1 rollout should still use remaining discard (even though Pair 92 >= 75) to complete Flush and win
+  const r = SG._test.rollout(S, rest, { kind: 'discard', mask: 1 << 7 }); // discard 2F, draw 2R -> completes Rose Flush!
+  eq('rollout wins on last play by discarding when 0.5*left <= score < left', r.win, true);
+  // Also test entering rollout's loop directly with plays=1, discards=1 and b.score >= 0.5*left:
+  const hand2 = cards('8S 8F 7M 6M 5M 4M 3S 2F').sort(SG.byRank); // Pair of 8s = 92; target 140 (92 >= 70); 4 Moons in hand!
+  const rest2 = cards('2S AM KM QM'); // first discard draws 2S (still Pair 92 < 140, >= 70!), second discard inside loop draws AM -> Moon Flush wins!
+  const S2 = { x, hand: hand2, remaining: 140, plays: 1, discards: 2, handSize: 8, fullSize: 52, ref: SG._test.reference(x, 1, 2) };
+  const r2 = SG._test.rollout(S2, rest2, { kind: 'discard', mask: 1 << 7 });
+  eq('rollout inner loop discards on plays=1 even when best >= 50% target', r2.win, true);
+
+  // 2. Chance lucky trigger decoupled from card emotion
+  const chHand = cards('8M:chance:delight 8R');
+  const cx = context({ levels: lv(), informants: [], deck: chHand, fullSize: 52 });
+  eq('chance + delight without trigger', scorePlay(chHand, cx, 4, 4, 0), 46 * 3);
+  eq('chance + delight with luckyMask preserves delight', scorePlay(chHand, cx, 4, 4, 0, null, { luckyMask: 1 }), 46 * 33);
+  eq('backwards-compat emo:lucky still adds +20', score('8M::lucky 8R'), 46 * 22);
+  const chSt = { hand: chHand, deck: [], allDeck: chHand, fullSize: 52, levels: lv(), informants: [], plays: 4, discards: 4, handSize: 8 };
+  eq('diagnose finds lucky on chance card that also has delight', SG.diagnose(chSt, 3, 46 * 33).some(w => w.kind === 'lucky'), true);
+
+  // 3. orderTip & insertInf with mixed additive + multiplicative Informants
+  const throes = inf('throes'), pairDel = inf('pair', { emo: 'delight' }), acq = inf('acquaintances');
+  const ordSt = { hand: cards('8M 8R'), deck: [], allDeck: [], fullSize: 52, levels: lv(), informants: [throes, pairDel], plays: 1, discards: 4, handSize: 8 };
+  const tip = SG.orderTip(ordSt, 3);
+  eq('orderTip reorders mixed add+delight before pure mult', tip && tip.from === 966 && tip.to === 2070 && tip.order[0].key === 'pair', true);
+  const ins1 = SG.insertInf([throes], pairDel);
+  eq('insertInf puts mixed add+delight before pure mult', ins1.map(q => q.key).join(','), 'pair,throes');
+  const ins2 = SG.insertInf(ins1, acq);
+  eq('insertInf puts pure adder before mixed add+delight', ins2.map(q => q.key).join(','), 'acquaintances,pair,throes');
+
+  // 4. Devouring Crown strips insignias in simRound without mutating original deck
+  const insDeck = deckAll.map((c, idx) => idx < 5 ? { ...c, ins: 'seize' } : { ...c });
+  const Bdev = { levels: lv(), infs: [inf('devouring'), inf('lurker')], seals: [], deck: insDeck, full: 52, handSize: 8, plays: 4, discards: 0 };
+  const Rdev = SG._test.start(Bdev);
+  SG._test.simRound(Rdev, 1e9, 1);
+  SG._test.simRound(Rdev, 1e9, 2);
+  const devCur = Rdev.infs[0].cur[0];
+  eq('Devouring Crown cannot re-devour more than 5 insignia cards across 2 rounds', devCur <= 1.5 + 1e-6, true);
+  eq('Original deck insignias remain unmutated after simRound', insDeck.filter(c => c.ins === 'seize').length, 5);
+
+  // 5. Sacrifice card destruction in simRound removes card from R.deck without mutating B.deck
+  const sacDeck = deckAll.map((c, idx) => idx < 12 ? { ...c, ins: 'sacrifice' } : { ...c });
+  const Bsac = { levels: lv(), infs: [], seals: [], deck: sacDeck, full: 52, handSize: 8, plays: 4, discards: 0 };
+  const Rsac = SG._test.start(Bsac);
+  for (let sd = 1; sd <= 6; sd++) SG._test.simRound(Rsac, 1e9, sd);
+  eq('simRound removes shattered sacrifice cards from simulated deck', Rsac.deck.length < 52, true);
+  eq('Original sacrifice deck remains unmutated', sacDeck.length, 52);
+
+  // 6. solve() empty-hand guard & accurate padded-play score metadata
+  const emptyRes = SG.solve({ hand: [], deck: deckAll, allDeck: deckAll, fullSize: 52, levels: lv(), informants: [], remaining: 300, plays: 4, discards: 4, handSize: 8 });
+  eq('solve() handles empty hand cleanly', emptyRes.plays.length === 0 && emptyRes.options.length === 0, true);
+  const padHand = cards('8M 8R 5S 4F 3S 2M').sort(SG.byRank);
+  const padSt = { hand: padHand, deck: deckAll.slice(0, 10), allDeck: deckAll, fullSize: 52, levels: lv(), informants: [inf('sacrificial')], remaining: 5000, plays: 2, discards: 0, handSize: 8 };
+  const padRes = SG.solve(padSt, { ms: 200 });
+  const playOpts = padRes.options.filter(o => o.kind === 'play');
+  eq('padded play options carry exact score matching SG.explain', playOpts.length > 0 && playOpts.every(o => o.score === SG.explain(padSt, o.mask).score), true);
+
+  // 7. policyDiscard straight awareness for Clemency and Leap of Faith
+  const clemHand = cards('AR KF QS 7R 4F 2S').sort(SG.byRank);
+  const clemX = context({ levels: lv({ 4: 3 }), informants: [inf('clemency')], deck: deckAll, fullSize: 52 });
+  const clemRef = SG._test.reference(clemX, 4, 2);
+  const clemDisc = SG._test.policyDiscard(clemHand, bestPlay(clemHand, clemX, 4, 2), clemRef, deckAll, 0, 2, clemX);
+  eq('policyDiscard with Clemency keeps A-K-Q for 4-card straight', SG.pick(clemHand, clemDisc).every(c => c.r < 12), true);
+
+  const leapHand = cards('10R 8F 7S 5M 2R 2S').sort(SG.byRank);
+  const leapX = context({ levels: lv({ 4: 3 }), informants: [inf('leap')], deck: deckAll, fullSize: 52 });
+  const leapRef = SG._test.reference(leapX, 4, 2);
+  const leapDisc = SG._test.policyDiscard(leapHand, bestPlay(leapHand, leapX, 4, 2), leapRef, deckAll, 0, 2, leapX);
+  eq('policyDiscard with Leap of Faith keeps 10-8-7-5 gap straight draw', SG.pick(leapHand, leapDisc).every(c => c.r === 2), true);
+
+  // 8. diagnose() deck-count drift + combined level + mult cur + explainGap
+  const dcSt = { hand: cards('8M 8R'), deck: [], allDeck: [], fullSize: 52, levels: lv(), informants: [inf('chaoscrown')], plays: 4, discards: 4, handSize: 8 };
+  // 0 chaos -> (30+16)*2 = 92; 3 chaos -> (30+16+24)*2 = 140
+  eq('diagnose detects Chaos Crown nChaos deck drift', SG.diagnose(dcSt, 3, 140).some(w => w.kind === 'deckCount' && w.field === 'nChaos' && w.value === 3), true);
+  const mcSt = { hand: cards('8M 8R'), deck: [], allDeck: [], fullSize: 52, levels: lv(), informants: [inf('austerity', { cur: [1] })], plays: 4, discards: 4, handSize: 8 };
+  // Pair L3 (60+16=76, I=6) * Austerity 6.5 -> 76 * 39 = 2964 (unreachable at L1 with cur <= 8 since max L1 is 92*8=736)
+  const mcWhy = SG.diagnose(mcSt, 3, 2964);
+  eq('diagnose combined level + mult cur fallback works', mcWhy.some(w => w.kind === 'both' && w.level === 3 && w.value === 6.5), true);
+  const gap2 = SG.explainGap(mcSt, 3, 2964);
+  eq('explainGap returns valid factor pair for any score', gap2 && Math.floor(gap2.nearC * gap2.nearI + 1e-6) === 2964, true);
+}
 console.log(`\n${ok} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
