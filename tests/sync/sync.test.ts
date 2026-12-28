@@ -638,4 +638,78 @@ describe('Advancing to next round from Table Service', () => {
     expect(G.round).toBe(4);
     expect(rt.lastSig).toBe('');
   });
+
+  it('preserves rt.liveScore across shop open to reconcile winning play (9,372 vs 8,844) and auto-fix Solitary Crown, then clears stale score', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 6);
+    G0.round = 5;
+    G0.target = 3500;
+    G0.plays = 4;
+    G0.discards = 3;
+    G0.levels = [1, 2, 1, 1, 1, 1, 1, 1, 1];
+    G0.infs = [
+      { key: 'pair', v: [8], cur: [], emo: '' },
+      { key: 'duality', v: [15], cur: [], emo: '' },
+      { key: 'solitary', v: [4], cur: [13], emo: '' }, // off by -4 vs in-game 17 (will grow +12 -> 25 vs 29)
+      { key: 'cornered', v: [15], cur: [], emo: 'delight' },
+      { key: 'austerity', v: [0.3], cur: [1.6], emo: '' },
+    ];
+    const find = (r: number, s: number) => G0.deck.find((c) => c.r === r && c.s === s)!;
+    const played = [find(10, 3), find(7, 3), find(5, 3), find(13, 1), find(5, 1)];
+    const kept = [find(3, 0), find(4, 1), find(2, 1)];
+    const allCards = played.concat(kept);
+
+    // 1. Initial Round 5 deal (2 frames at score 0) establishes hand & lastSig
+    const dealFrame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: allCards.map((c, idx) => makeCard(c.r, c.s, idx, { up: false })),
+      holes: 0,
+      num: { round: 5, plays: 4, discards: 3, handSize: 8, target: 3500, score: 0 },
+    };
+    let G = G0;
+    let rt = rt0;
+    for (let i = 0; i < 2; i++) {
+      const out = processLiveReading(G, rt, dealFrame, SG);
+      G = out.state;
+      rt = out.runtime;
+    }
+    expect(G.hand).toHaveLength(8);
+
+    // 2. Player raises the 5 cards and plays -> score lands on 9,372 (2 frames before shop opens)
+    const scoringFrame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: played.map((c, idx) => makeCard(c.r, c.s, idx, { up: true })).concat(
+        kept.map((c, idx) => makeCard(c.r, c.s, idx + 5, { up: false }))
+      ),
+      holes: 0,
+      num: { round: 5, plays: 4, discards: 3, handSize: 8, target: 3500, score: 9372 },
+    };
+    for (let i = 0; i < 2; i++) {
+      const out = processLiveReading(G, rt, scoringFrame, SG);
+      G = out.state;
+      rt = out.runtime;
+    }
+    expect(rt.liveScore).toBe(9372);
+    expect(rt.upIds).toHaveLength(5);
+
+    // 3. Table Service opens for 3 frames -> must NOT wipe rt.liveScore before syncShop consumes it!
+    const shopFrame: VisionReading = {
+      kind: 'shop',
+      full: true,
+      offers: [{ key: 'seal:decay', price: 3 }, null, null, null],
+      num: { money: 15, reroll: 4 },
+    };
+    let out = processLiveReading(G, rt, shopFrame, SG);
+    out = processLiveReading(out.state, out.runtime, shopFrame, SG);
+    out = processLiveReading(out.state, out.runtime, shopFrame, SG);
+
+    // Reconciled with actual 9,372 (not predicted 8,844) and auto-fixed Solitary Crown 25 -> 29
+    expect(out.synced).toBe('shop');
+    expect(out.state.score).toBe(9372);
+    expect(out.state.infs[2].cur[0]).toBe(29);
+    // And after syncShop completes, stale score buffers ARE cleared for Round 6
+    expect(out.runtime.still.v).toBeNull();
+    expect(out.runtime.liveScore).toBeNull();
+  });
 });

@@ -1903,6 +1903,10 @@ export function syncShop(
   rt.said = yes.length ? ' Counted as bought: ' + joinList(yes.map((o) => offerName(o, SG))) + '.' : '';
   msgs.forEach((t) => G.notes.push({ msg: t }));
   rt.phase = 'SHOP';
+  // Clear round-end score trackers ONLY AFTER syncShop has used rt.liveScore to reconcile the winning play,
+  // so stale scores from this round can never leak into the next round.
+  rt.still = { v: null, n: 0 };
+  rt.liveScore = null;
 }
 
 /**
@@ -2014,8 +2018,10 @@ export function processLiveReading(
   let message: SyncOutput['message'];
 
   if (r.kind === 'shop') {
-    rt.still = { v: null, n: 0 };
-    rt.liveScore = null;
+    if (hasWon(G)) {
+      rt.still = { v: null, n: 0 };
+      rt.liveScore = null;
+    }
     (r.offers || []).forEach((o, k) => {
       const m = rt.shopMem[k];
       if (o && o.key && o.price == null && m && m.key === o.key) o.price = m.price;
@@ -2063,6 +2069,9 @@ export function processLiveReading(
   if (n.score != null) {
     if (n.score === rt.still.v) rt.still.n++;
     else rt.still = { v: n.score, n: 1 };
+    if (rt.still.n >= 2 && rt.still.v != null && rt.still.v > G.score) {
+      rt.liveScore = rt.still.v;
+    }
     n.score = rt.still.n > 2 ? rt.still.v : null;
   } else {
     n.score = null;
