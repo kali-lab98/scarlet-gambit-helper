@@ -138,6 +138,7 @@ export function resetRoundState(G: AppState, rt?: SyncRuntime): void {
   G.last = null;
   G.notes = G.notes.filter((q) => q.fix && q.fix.length);
   G.paid = 0;
+  G.roundEnded = false;
   G.target = LOUNGES[G.lounge]?.[1]?.[G.round - 1] || 0;
 }
 

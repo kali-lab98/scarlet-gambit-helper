@@ -205,6 +205,7 @@ export interface AppState {
   sold?: number;
   tick?: number;
   visualOrder?: number[];
+  roundEnded?: boolean;
 }
 
 export interface SyncRuntime {

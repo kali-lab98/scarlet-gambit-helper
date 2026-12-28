@@ -379,13 +379,25 @@ export function answerAsk(G: AppState, rt: SyncRuntime, v: string, SG: EngineLik
   rt.lastSig = '';
 }
 
-export function settle(G: AppState): void {
+export function applyRoundEnd(G: AppState, SG: EngineLike): void {
+  if (G.roundEnded) return;
+  G.roundEnded = true;
+  const st = { discards: G.discards, playsUsed: G.used };
+  G.infs.forEach((q) => {
+    const d = SG.INF[q.key];
+    if (d && d.onRoundEnd && !q.isNew) d.onRoundEnd(q, st);
+  });
+}
+
+export function settle(G: AppState, SG?: EngineLike): void {
   G.notes = G.notes.filter((q) => !q.info);
   if (G.paid && G.money != null) {
     G.money -= G.paid;
     G.paid = 0;
   }
-  if (G.money == null || !hasWon(G)) return;
+  if (!hasWon(G)) return;
+  if (SG) applyRoundEnd(G, SG);
+  if (G.money == null) return;
   const win = G.lounge >= 3 ? 3 : 4;
   const ben = G.who === 'bentham';
   const spare = G.plays + (ben ? G.discards : 0);
@@ -589,7 +601,14 @@ export function compareScore(G: AppState, rt: SyncRuntime, actual: number, SG: E
     if (q.play === G.last!.id) revertFix(G, q);
   });
   G.notes = G.notes.filter((q) => !q.diff || q.play !== G.last!.id);
-  if (actual === G.last.predicted) {
+  const hasFractionalMult =
+    G.last.st.informants.some((q) => Boolean(SG.INF[q.key]?.mult || q.emo === 'delight')) ||
+    G.last.st.hand.some((c) => c.ins === 'lurk' || c.emo === 'delight');
+  const float32Match =
+    hasFractionalMult &&
+    G.last.predicted >= 100 &&
+    (actual === G.last.predicted - 1 || actual === G.last.predicted + 1);
+  if (actual === G.last.predicted || float32Match) {
     G.notes = G.notes
       .filter((q) => {
         if (q.diff && q.done == null) {
@@ -863,7 +882,7 @@ export function performAction(
     if (curs[k]) q.cur = curs[k];
   });
   if (kind === 'play' && actual != null) compareScore(G, rt, actual, SG);
-  if (kind === 'play') settle(G);
+  if (kind === 'play') settle(G, SG);
   G.hand = G.hand.filter((i) => ids.indexOf(i) < 0);
   if (G.visualOrder) G.visualOrder = G.visualOrder.filter((i) => ids.indexOf(i) < 0);
   G.gone = G.gone.concat(ids);
@@ -871,10 +890,8 @@ export function performAction(
 }
 
 export function advanceRound(G: AppState, rt: SyncRuntime, SG: EngineLike): void {
-  const st = { discards: G.discards, playsUsed: G.used };
+  applyRoundEnd(G, SG);
   G.infs.forEach((q) => {
-    const d = SG.INF[q.key];
-    if (d && d.onRoundEnd && !q.isNew) d.onRoundEnd(q, st);
     delete q.isNew;
   });
   G.prev =
@@ -1555,7 +1572,7 @@ export function syncHand(
     ) {
       if (G.last && G.used) compareScore(G, rt, N.score - G.last.before, SG);
       G.score = N.score;
-      settle(G);
+      settle(G, SG);
     }
   }
 
@@ -1715,7 +1732,7 @@ export function syncShop(
     if (seenUp) performAction(G, rt, 'play', ids, points, SG);
     if (!hasWon(G)) {
       G.score = Math.max(G.target, rt.liveScore || 0);
-      settle(G);
+      settle(G, SG);
     }
     G.notes.push({
       msg:
@@ -2097,7 +2114,7 @@ export function processLiveReading(
   ) {
     compareScore(G, rt, n.score - G.last.before, SG);
     G.score = n.score;
-    settle(G);
+    settle(G, SG);
     return {
       state: G,
       runtime: rt,
@@ -2169,7 +2186,7 @@ export function processLiveReading(
   ) {
     rt.late = null;
     G.target = n.target;
-    settle(G);
+    settle(G, SG);
     const bl = blanksMsg(r);
     return {
       state: G,

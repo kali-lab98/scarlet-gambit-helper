@@ -708,8 +708,42 @@ describe('Advancing to next round from Table Service', () => {
     expect(out.synced).toBe('shop');
     expect(out.state.score).toBe(9372);
     expect(out.state.infs[2].cur[0]).toBe(29);
+    // Austerity onRoundEnd (+0.3x with 3 discards remaining) updates immediately on win (1.6 -> 1.9)
+    expect(out.state.infs[4].cur[0]).toBe(1.9);
     // And after syncShop completes, stale score buffers ARE cleared for Round 6
     expect(out.runtime.still.v).toBeNull();
     expect(out.runtime.liveScore).toBeNull();
+
+    // Advancing to Round 6 must NOT double-apply Austerity (+0.3x stays 1.9, not 2.2)
+    advanceRound(out.state, out.runtime, SG);
+    expect(out.state.infs[4].cur[0]).toBe(1.9);
+  });
+
+  it('ignores 1-point float32 truncation drift (88,349 vs 88,350 with Austerity 3.1x) and updates Austerity to 3.4x on round win', () => {
+    const { state: G, runtime: rt } = startNewGame('red', 6);
+    G.round = 8;
+    G.target = 30000;
+    G.plays = 4;
+    G.discards = 3;
+    G.levels = [1, 2, 1, 1, 1, 1, 1, 1, 1];
+    G.infs = [
+      { key: 'solitary', v: [4], cur: [69], emo: '' },
+      { key: 'thief', v: [], cur: [0], emo: 'fear' },
+      { key: 'frugality', v: [25], cur: [], emo: '' },
+      { key: 'cornered', v: [15], cur: [], emo: 'delight' },
+      { key: 'austerity', v: [0.3], cur: [3.1], emo: '' },
+    ];
+    const find = (r: number, s: number) => G.deck.find((c) => c.r === r && c.s === s)!;
+    const played = [find(12, 3), find(9, 0), find(12, 1), find(11, 1), find(10, 1)];
+    G.hand = played.map((c) => c.id);
+
+    const ok = performAction(G, rt, 'play', G.hand.slice(), 88349, SG);
+    expect(ok).toBe(true);
+    expect(G.score).toBe(88349);
+    // No false score-mismatch notice for the 1-point float32 truncation (88,349 vs 88,350)
+    expect(G.notes.some((n) => Boolean(n.diff))).toBe(false);
+    // Solitary Crown grew 69 -> 81 and Austerity immediately grew 3.1 -> 3.4 on round win
+    expect(G.infs[0].cur[0]).toBe(81);
+    expect(G.infs[4].cur[0]).toBe(3.4);
   });
 });

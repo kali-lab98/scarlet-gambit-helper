@@ -139,10 +139,9 @@ function cardTriggers(c: GameCard, G: AppState): { reps: number } {
   return { reps };
 }
 
-function informantBadges(q: OwnedInformant, idx: number): string {
+function informantBadges(q: OwnedInformant): string {
   const d = SG.INF[q.key];
   const badges: string[] = [];
-  badges.push(`<span class="order-badge" title="Evaluation order #${idx + 1}">#${idx + 1}</span>`);
   if (d.again) badges.push('<span class="tbadge encore" title="Retriggers cards">Retrigger</span>');
   if (d.mult || q.emo === 'delight') {
     badges.push('<span class="tbadge mult" title="Multiplies Integrity — keep near bottom">×Int</span>');
@@ -153,7 +152,7 @@ function informantBadges(q: OwnedInformant, idx: number): string {
   if (q.emo === 'delight') badges.push('<span class="tbadge delight">Delight ×1.5</span>');
   else if (q.emo === 'cunning') badges.push('<span class="tbadge add">Cunning +10</span>');
   else if (q.emo === 'fear') badges.push('<span class="tbadge rule">Fear +50</span>');
-  return badges.join('');
+  return badges.length ? '<div class="inf-badges">' + badges.join('') + '</div>' : '';
 }
 
 export function initApp(): void {
@@ -1044,8 +1043,11 @@ export function initApp(): void {
         const d = SG.INF[q.key];
         return (
           '<div class="inf"><div class="top">' +
-          informantBadges(q, k) +
-          '<b>' +
+          '<span class="order-badge" title="Evaluation order #' +
+          (k + 1) +
+          '">#' +
+          (k + 1) +
+          '</span><b>' +
           d.n +
           '</b><button class="small" data-up="' +
           k +
@@ -1057,7 +1059,9 @@ export function initApp(): void {
           (k < G.infs.length - 1 ? '' : 'disabled') +
           ' aria-label="Move down">↓</button><button class="small" data-del="' +
           k +
-          '">Remove</button></div><p>' +
+          '">Remove</button></div>' +
+          informantBadges(q) +
+          '<p>' +
           d.text +
           '</p><div class="nums">' +
           d.v
@@ -1934,7 +1938,7 @@ export function initApp(): void {
         compareScore(G, rt, v - G.last.before, SG);
       }
       G.score = v;
-      settle(G);
+      settle(G, SG);
       later(200);
       return;
     }
@@ -1972,7 +1976,7 @@ export function initApp(): void {
     const v = parseFloat(t.value);
     const ok = !Number.isNaN(v);
     let set: (() => void) | null = null;
-    if (t.id === 'target') set = () => { G.target = v > 0 ? v : 0; settle(G); };
+    if (t.id === 'target') set = () => { G.target = v > 0 ? v : 0; settle(G, SG); };
     else if (t.id === 'reroll') set = () => { G.reroll = ok ? Math.max(0, v) : 4; };
     else if (t.id === 'money') set = () => { G.money = ok ? Math.max(0, v) : null; G.paid = 0; };
     else if (d.v || d.cur) {
