@@ -81,6 +81,15 @@ import type {
 } from '../sync/types';
 import { ScreenCapture } from './capture';
 import { VisionInspector } from './inspector';
+import {
+  NativeBridge,
+  type ClientRect,
+  type DesktopConfigState,
+  type DesktopStatus,
+  type DesktopWindowInfo,
+  type HudCorner,
+} from './native-bridge';
+import { buildOverlayPayload, type StitchMeta } from './overlay-mapper';
 
 function $(id: string): HTMLElement {
   return document.getElementById(id)!;
@@ -188,6 +197,32 @@ export function initApp(): void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let typing: HTMLElement | null = null;
   let editing: number | null = null;
+
+  // ---------- Phase 4 Native Desktop Bridge & In-Game Overlay state ----------
+  let desktopConfig: DesktopConfigState = {
+    fps: 10,
+    targetProcess: 'Silver Palace',
+    autoAttach: true,
+    overlayEnabled: true,
+    showHud: true,
+    showCardHighlights: true,
+    showShopHighlights: true,
+    highlightsOnly: false,
+    hudCorner: 'top-center',
+    overlayOpacity: 0.92,
+  };
+  let nativeWatching = false;
+  let nativeAttached = false;
+  let nativeBackend = 'idle';
+  let nativeHwnd: number | null = null;
+  let nativeWindowTitle = '';
+  let nativeClientRect: ClientRect | null = null;
+  let nativeCaptureMs = 0;
+  let nativeStitch: StitchMeta | null = null;
+  let lastNativeFrameTs = 0;
+  let desktopWindows: DesktopWindowInfo[] = [];
+  let overlayPushTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastOverlayJson = '';
 
   const capture = new ScreenCapture();
   const inspector = new VisionInspector({
@@ -358,11 +393,292 @@ export function initApp(): void {
     timer = setTimeout(changed, ms);
   }
 
+  // ---------- Phase 4 Desktop Bar & Native Bridge ----------
+  function renderWindowSelect(): void {
+    const selEl = document.getElementById('dtWindowSelect') as HTMLSelectElement | null;
+    if (!selEl) return;
+    const prevVal = selEl.value;
+    const optsHtml = ['<option value="">Auto-detect Silver Palace</option>'].concat(
+      desktopWindows.map((w) => {
+        const star = w.isGameCandidate ? '★ ' : '';
+        const dim =
+          w.clientRect.width > 0 && w.clientRect.height > 0
+            ? ` (${w.clientRect.width}×${w.clientRect.height})`
+            : '';
+        const label = `${star}${w.title || w.process}${dim}`;
+        const safeLabel = label.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        return `<option value="${w.hwnd}">${safeLabel}</option>`;
+      })
+    );
+    selEl.innerHTML = optsHtml.join('');
+    if (nativeHwnd != null && desktopWindows.some((w) => w.hwnd === nativeHwnd)) {
+      selEl.value = String(nativeHwnd);
+    } else if (prevVal && desktopWindows.some((w) => String(w.hwnd) === prevVal)) {
+      selEl.value = prevVal;
+    } else {
+      selEl.value = '';
+    }
+  }
+
+  function syncDesktopBarUI(): void {
+    const bar = document.getElementById('desktopBar');
+    if (!bar) return;
+    const connected = nativeBridge.isConnected();
+    bar.hidden = !connected;
+    if (!connected) return;
+
+    const dot = document.getElementById('dtDot');
+    const badge = document.getElementById('dtBadge');
+    const lockBtn = document.getElementById('dtAutoLock');
+    const fpsEl = document.getElementById('dtFps') as HTMLSelectElement | null;
+    const ovBtn = document.getElementById('dtOverlayToggle');
+    const hudChk = document.getElementById('dtShowHud') as HTMLInputElement | null;
+    const cardChk = document.getElementById('dtShowCards') as HTMLInputElement | null;
+    const shopChk = document.getElementById('dtShowShop') as HTMLInputElement | null;
+    const cornerEl = document.getElementById('dtHudCorner') as HTMLSelectElement | null;
+    const opEl = document.getElementById('dtOpacity') as HTMLInputElement | null;
+    const opVal = document.getElementById('dtOpacityVal');
+
+    if (dot) {
+      dot.className = 'dt-dot ' + (nativeAttached ? 'live' : nativeWatching ? 'wait' : '');
+    }
+    if (badge) {
+      if (nativeAttached) {
+        const be =
+          nativeBackend === 'wgc'
+            ? 'WGC Lossless'
+            : nativeBackend === 'printwindow'
+              ? 'PrintWindow'
+              : nativeBackend.toUpperCase();
+        const dims =
+          nativeClientRect && nativeClientRect.width > 0
+            ? ` · ${nativeClientRect.width}×${nativeClientRect.height}`
+            : '';
+        const ms = nativeCaptureMs > 0 ? ` · ${nativeCaptureMs.toFixed(1)}ms` : '';
+        badge.textContent = `${be} · ${Math.round(desktopConfig.fps)} fps${dims}${ms}`;
+        badge.className = 'dt-badge';
+        badge.title = nativeWindowTitle || '';
+      } else if (nativeWatching) {
+        badge.textContent = 'Searching for Silver Palace…';
+        badge.className = 'dt-badge idle';
+      } else {
+        badge.textContent = 'Desktop Connected · Standby';
+        badge.className = 'dt-badge idle';
+      }
+    }
+    if (lockBtn) {
+      lockBtn.textContent = nativeWatching ? 'Stop Native Watch' : 'Auto-Lock Silver Palace';
+      lockBtn.className = nativeWatching ? 'small' : 'main small';
+    }
+    if (fpsEl) {
+      const nearest = desktopConfig.fps <= 7 ? '5' : desktopConfig.fps >= 13 ? '15' : '10';
+      fpsEl.value = nearest;
+    }
+    if (ovBtn) {
+      const hk = desktopConfig.hotkeyToggleOverlay || 'Alt+H';
+      ovBtn.textContent = (desktopConfig.overlayEnabled ? 'Overlay On' : 'Overlay Off') + ' · ' + hk;
+      ovBtn.className = 'small' + (desktopConfig.overlayEnabled ? ' active' : '');
+    }
+    if (hudChk) hudChk.checked = Boolean(desktopConfig.showHud && !desktopConfig.highlightsOnly);
+    if (cardChk) cardChk.checked = Boolean(desktopConfig.showCardHighlights);
+    if (shopChk) shopChk.checked = Boolean(desktopConfig.showShopHighlights);
+    if (cornerEl) cornerEl.value = desktopConfig.hudCorner || 'top-center';
+    if (opEl) opEl.value = String(desktopConfig.overlayOpacity);
+    if (opVal) opVal.textContent = Math.round(desktopConfig.overlayOpacity * 100) + '%';
+  }
+
+  function pushOverlayNow(force = false): void {
+    if (!nativeBridge.isConnected()) return;
+    const payload = buildOverlayPayload({
+      G,
+      advice,
+      shopRes,
+      sel,
+      lastReading,
+      stitch: nativeStitch,
+      SG,
+      inShopMode: inShop(G),
+      optionIndex: listIdx,
+    });
+    const encoded = JSON.stringify(payload);
+    if (!force && encoded === lastOverlayJson) return;
+    lastOverlayJson = encoded;
+    nativeBridge.sendOverlayState(payload);
+  }
+
+  function scheduleOverlayPush(immediate = false): void {
+    if (!nativeBridge.isConnected()) return;
+    if (immediate) {
+      if (overlayPushTimer) {
+        clearTimeout(overlayPushTimer);
+        overlayPushTimer = null;
+      }
+      pushOverlayNow(true);
+      return;
+    }
+    if (overlayPushTimer) return;
+    overlayPushTimer = setTimeout(() => {
+      overlayPushTimer = null;
+      pushOverlayNow(false);
+    }, 50);
+  }
+
+  function stopBrowserWatchSilent(): void {
+    if (ticker) {
+      ticker.terminate();
+      ticker = null;
+    }
+    if (capture.stream) {
+      capture.stopDisplay();
+    }
+  }
+
+  function applyDesktopStatus(st: Partial<DesktopStatus>): void {
+    const wasWatching = nativeWatching;
+    if (st.config) {
+      desktopConfig = { ...desktopConfig, ...st.config };
+    }
+    if (st.watching !== undefined) nativeWatching = st.watching;
+    if (st.attached !== undefined) nativeAttached = st.attached;
+    if (st.backend !== undefined) nativeBackend = st.backend;
+    if (st.fps !== undefined && st.fps > 0) desktopConfig.fps = st.fps;
+    if (st.captureMs !== undefined) nativeCaptureMs = st.captureMs;
+    if (st.hwnd !== undefined) nativeHwnd = st.hwnd;
+    if (st.windowTitle !== undefined) nativeWindowTitle = st.windowTitle;
+    if (st.clientRect !== undefined) nativeClientRect = st.clientRect;
+
+    if (nativeWatching && !wasWatching) {
+      stopBrowserWatchSilent();
+      rt = createSyncRuntime();
+      lastNativeFrameTs = 0;
+      say(
+        nativeAttached
+          ? `Native capture attached (${nativeWindowTitle || 'Silver Palace'}).`
+          : 'Native capture active. Waiting for Silver Palace window…',
+        'live'
+      );
+    } else if (!nativeWatching && wasWatching) {
+      nativeStitch = null;
+      lastNativeFrameTs = 0;
+      say('Native capture stopped.');
+    }
+    syncDesktopBarUI();
+    drawReader();
+  }
+
+  const nativeBridge = new NativeBridge({
+    onConnected: () => {
+      syncDesktopBarUI();
+      nativeBridge.listWindows();
+      scheduleOverlayPush(true);
+    },
+    onDisconnected: () => {
+      nativeWatching = false;
+      nativeAttached = false;
+      nativeStitch = null;
+      lastNativeFrameTs = 0;
+      syncDesktopBarUI();
+      drawReader();
+    },
+    onHello: (msg) => {
+      if (msg.config) desktopConfig = { ...desktopConfig, ...msg.config };
+      if (msg.windows) {
+        desktopWindows = msg.windows;
+        renderWindowSelect();
+      }
+      if (msg.status) applyDesktopStatus(msg.status);
+      syncDesktopBarUI();
+      scheduleOverlayPush(true);
+    },
+    onStatus: (st) => {
+      applyDesktopStatus(st);
+    },
+    onWindows: (wins) => {
+      desktopWindows = wins;
+      renderWindowSelect();
+    },
+    onFrame: (packet) => {
+      const { header, rgba } = packet;
+      nativeWatching = true;
+      nativeAttached = true;
+      nativeBackend = header.backend;
+      nativeCaptureMs = header.captureMs;
+      nativeStitch = header.stitch;
+      if (header.clientRect) nativeClientRect = header.clientRect;
+
+      // Keep Vision Inspector synced with lossless native frames
+      capture.lastFrame = {
+        width: header.width,
+        height: header.height,
+        data: rgba,
+        screen: true,
+        frame: header.frame,
+        timestamp: header.ts || Date.now(),
+      };
+
+      // Ensure browser getDisplayMedia ticker never fights native capture
+      if (capture.stream || ticker) stopBrowserWatchSilent();
+      syncDesktopBarUI();
+
+      if (vwait || document.querySelector('dialog[open]')) return;
+
+      const now = header.ts || Date.now();
+      const dtMs =
+        lastNativeFrameTs > 0
+          ? Math.max(16, Math.min(2000, now - lastNativeFrameTs))
+          : Math.round(1000 / Math.max(2, desktopConfig.fps));
+      lastNativeFrameTs = now;
+
+      const transferCopy = new Uint8ClampedArray(rgba);
+      look({ w: header.width, h: header.height, d: transferCopy }, true, header.frame, (r) => {
+        if (!nativeWatching) return;
+        applySyncOutput(processLiveReading(G, rt, r, SG, { dtMs, native: true }), true);
+        scheduleOverlayPush();
+      });
+    },
+    onHotkey: (ev) => {
+      if (ev.config) desktopConfig = { ...desktopConfig, ...ev.config };
+      if (ev.status) applyDesktopStatus(ev.status);
+      syncDesktopBarUI();
+      if (ev.action === 'save_snapshot') {
+        nativeBridge.saveSnapshot(
+          {
+            state: G,
+            runtime: rt,
+            calibration,
+            lastReading,
+          },
+          'hotkey'
+        );
+      }
+    },
+    onSnapshotSaved: (ev) => {
+      const msgEl = document.getElementById('dtSnapMsg');
+      if (msgEl) {
+        if (ev.ok) {
+          const fname = (ev.pngPath || ev.jsonPath || '').split(/[\\/]/).pop() || 'snapshot';
+          msgEl.textContent = 'Saved ' + fname;
+          msgEl.className = 'dt-msg live';
+        } else {
+          msgEl.textContent = 'Save failed: ' + (ev.error || 'unknown error');
+          msgEl.className = 'dt-msg bad';
+        }
+      }
+    },
+    onError: (errMsg) => {
+      const msgEl = document.getElementById('dtSnapMsg');
+      if (msgEl) {
+        msgEl.textContent = errMsg;
+        msgEl.className = 'dt-msg bad';
+      }
+    },
+  });
+
   // ---------- Vision worker & screen capture ----------
   function drawReader(): void {
     const wb = $('watch');
     wb.textContent = capture.stream ? 'Stop watching' : 'Watch my screen';
-    wb.className = capture.stream ? '' : 'main';
+    wb.className = capture.stream || nativeWatching ? '' : 'main';
     if (readText) {
       const rm = $('readMsg');
       rm.textContent = readText;
@@ -480,16 +796,21 @@ export function initApp(): void {
   }
 
   function tick(): void {
-    if (vwait || document.querySelector('dialog[open]')) return;
+    if (nativeWatching || vwait || document.querySelector('dialog[open]')) return;
     const g = capture.grabVideo();
     if (!g) return;
     look(g.img, true, g.frame, (r) => {
-      if (!capture.stream) return;
+      if (!capture.stream || nativeWatching) return;
       applySyncOutput(processLiveReading(G, rt, r, SG), true);
     });
   }
 
   function startWatch(): void {
+    if (nativeWatching && nativeBridge.isConnected()) {
+      nativeBridge.stopWatch();
+      nativeWatching = false;
+      syncDesktopBarUI();
+    }
     capture
       .startDisplay(stopWatch)
       .then(() => {
@@ -1202,6 +1523,8 @@ export function initApp(): void {
     })
       .reverse()
       .join('');
+
+    scheduleOverlayPush();
   }
 
   function drawShop(): void {
@@ -1911,6 +2234,44 @@ export function initApp(): void {
       case 'new':
         ($('ng') as HTMLDialogElement).showModal();
         return;
+      case 'dtAutoLock':
+        if (nativeWatching) {
+          nativeBridge.stopWatch();
+        } else {
+          const selEl = document.getElementById('dtWindowSelect') as HTMLSelectElement | null;
+          const hwnd = selEl && selEl.value ? Number(selEl.value) : null;
+          nativeBridge.startWatch(hwnd, desktopConfig.targetProcess, desktopConfig.fps);
+        }
+        return;
+      case 'dtRefreshWin':
+        nativeBridge.listWindows();
+        return;
+      case 'dtOverlayToggle':
+        desktopConfig.overlayEnabled = !desktopConfig.overlayEnabled;
+        syncDesktopBarUI();
+        nativeBridge.updateConfig({ overlayEnabled: desktopConfig.overlayEnabled });
+        if (desktopConfig.overlayEnabled) scheduleOverlayPush(true);
+        return;
+      case 'dtSaveSnap': {
+        const msgEl = document.getElementById('dtSnapMsg');
+        if (msgEl) {
+          msgEl.textContent = 'Saving…';
+          msgEl.className = 'dt-msg';
+        }
+        nativeBridge.saveSnapshot(
+          {
+            state: G,
+            runtime: rt,
+            calibration,
+            lastReading,
+          },
+          'manual'
+        );
+        return;
+      }
+      case 'dtOpenFolder':
+        nativeBridge.openSnapshotsDir();
+        return;
     }
   });
 
@@ -1967,11 +2328,60 @@ export function initApp(): void {
       draw();
       return;
     }
+    if (t.id === 'dtWindowSelect') {
+      const hwnd = t.value ? Number(t.value) : null;
+      nativeHwnd = hwnd;
+      if (nativeWatching || hwnd != null) {
+        nativeBridge.startWatch(hwnd, desktopConfig.targetProcess, desktopConfig.fps);
+      }
+      return;
+    }
+    if (t.id === 'dtFps') {
+      const fps = Number(t.value) || 10;
+      desktopConfig.fps = fps;
+      syncDesktopBarUI();
+      nativeBridge.updateConfig({ fps });
+      return;
+    }
+    if (t.id === 'dtShowHud') {
+      const checked = (t as HTMLInputElement).checked;
+      desktopConfig.showHud = checked;
+      desktopConfig.highlightsOnly = !checked;
+      syncDesktopBarUI();
+      nativeBridge.updateConfig({ showHud: checked, highlightsOnly: !checked });
+      return;
+    }
+    if (t.id === 'dtShowCards') {
+      const checked = (t as HTMLInputElement).checked;
+      desktopConfig.showCardHighlights = checked;
+      nativeBridge.updateConfig({ showCardHighlights: checked });
+      return;
+    }
+    if (t.id === 'dtShowShop') {
+      const checked = (t as HTMLInputElement).checked;
+      desktopConfig.showShopHighlights = checked;
+      nativeBridge.updateConfig({ showShopHighlights: checked });
+      return;
+    }
+    if (t.id === 'dtHudCorner') {
+      desktopConfig.hudCorner = t.value as HudCorner;
+      nativeBridge.updateConfig({ hudCorner: desktopConfig.hudCorner });
+      return;
+    }
   });
 
   document.addEventListener('input', (e) => {
     const t = e.target as HTMLInputElement | null;
-    if (!t || t.type !== 'number' || t.id === 'score') return;
+    if (!t) return;
+    if (t.id === 'dtOpacity') {
+      const val = Math.min(1, Math.max(0.25, parseFloat(t.value) || 0.92));
+      desktopConfig.overlayOpacity = val;
+      const opVal = document.getElementById('dtOpacityVal');
+      if (opVal) opVal.textContent = Math.round(val * 100) + '%';
+      nativeBridge.updateConfig({ overlayOpacity: val });
+      return;
+    }
+    if (t.type !== 'number' || t.id === 'score') return;
     const d = t.dataset;
     const v = parseFloat(t.value);
     const ok = !Number.isNaN(v);
@@ -2297,4 +2707,5 @@ export function initApp(): void {
   );
 
   changed();
+  nativeBridge.connectIfAvailable();
 }

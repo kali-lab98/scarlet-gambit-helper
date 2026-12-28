@@ -18,6 +18,7 @@ import type {
   DroppedInformant,
   EngineLike,
   GameCard,
+  LiveReadingOptions,
   NoticeItem,
   OwnedInformant,
   ShopOffer,
@@ -906,8 +907,10 @@ export function advanceRound(G: AppState, rt: SyncRuntime, SG: EngineLike): void
   resetRoundState(G, rt);
   rt.phase = 'IDLE';
   rt.still = { v: null, n: 0 };
+  rt.stillMs = 0;
   rt.liveScore = null;
   rt.aim = { n: 0 };
+  rt.aimMs = 0;
   rt.upIds = [];
   rt.outKey = '';
   rt.shopMem = [];
@@ -915,9 +918,11 @@ export function advanceRound(G: AppState, rt: SyncRuntime, SG: EngineLike): void
   rt.insAt = [];
   rt.oddSig = '';
   rt.oddN = 0;
+  rt.oddMs = 0;
   rt.late = null;
   rt.seenSig = '';
   rt.seenN = 0;
+  rt.seenMs = 0;
   if (!rt.lastSig.startsWith('shop:')) rt.lastSig = '';
 }
 
@@ -1133,7 +1138,8 @@ export function syncHand(
   rt: SyncRuntime,
   R: VisionReading,
   live: boolean,
-  SG: EngineLike
+  SG: EngineLike,
+  partialReady?: boolean
 ): boolean {
   const N = R.num || {};
   const cards = R.cards || [];
@@ -1178,7 +1184,8 @@ export function syncHand(
       fromShop ||
       (N.round != null && N.round === G.round + 1) ||
       (N.score === 0 && (start || up));
-    if (!clearlyNext || rt.seenN < 8) return false;
+    const partialOk = partialReady !== undefined ? partialReady : rt.seenN >= 8;
+    if (!clearlyNext || !partialOk) return false;
   }
 
   if (
@@ -1923,6 +1930,7 @@ export function syncShop(
   // Clear round-end score trackers ONLY AFTER syncShop has used rt.liveScore to reconcile the winning play,
   // so stale scores from this round can never leak into the next round.
   rt.still = { v: null, n: 0 };
+  rt.stillMs = 0;
   rt.liveScore = null;
 }
 
@@ -2012,10 +2020,24 @@ export function processLiveReading(
   stateIn: AppState,
   runtimeIn: SyncRuntime,
   readingIn: VisionReading,
-  SG: EngineLike
+  SG: EngineLike,
+  opts?: LiveReadingOptions
 ): SyncOutput {
   const G = cloneState(stateIn);
   const rt = cloneRuntime(runtimeIn);
+  rt.stillMs = rt.stillMs || 0;
+  rt.seenMs = rt.seenMs || 0;
+  rt.aimMs = rt.aimMs || 0;
+  rt.oddMs = rt.oddMs || 0;
+  rt.blindMs = rt.blindMs || 0;
+
+  const useTime = opts != null && (opts.dtMs != null || opts.native === true);
+  const native = Boolean(opts?.native);
+  const dtMs =
+    opts?.dtMs != null && Number.isFinite(opts.dtMs) && opts.dtMs > 0
+      ? Math.min(5000, Math.max(1, opts.dtMs))
+      : 700;
+
   const r: VisionReading = JSON.parse(JSON.stringify(readingIn));
 
   if (r.kind || r.err) rt.lastVision = visionSummary(r);
@@ -2037,6 +2059,7 @@ export function processLiveReading(
   if (r.kind === 'shop') {
     if (hasWon(G)) {
       rt.still = { v: null, n: 0 };
+      rt.stillMs = 0;
       rt.liveScore = null;
     }
     (r.offers || []).forEach((o, k) => {
@@ -2062,12 +2085,19 @@ export function processLiveReading(
       .filter((c) => c.ins === '?')
       .map((c) => c.r + '.' + c.s)
       .join();
-    rt.oddN = odd && odd === rt.oddSig ? rt.oddN + 1 : 1;
+    if (odd && odd === rt.oddSig) {
+      rt.oddN++;
+      rt.oddMs += dtMs;
+    } else {
+      rt.oddN = 1;
+      rt.oddMs = 0;
+    }
     rt.oddSig = odd;
+    const oddReady = useTime ? rt.oddN >= 3 && rt.oddMs >= (native ? 2500 : 4900) : rt.oddN >= 8;
     cards.forEach((c) => {
       const id = c.r + '.' + c.s;
       const two = cards.filter((q) => q.r === c.r && q.s === c.s).length > 1;
-      if (c.ins === '?' && rt.oddN < 8) c.ins = null;
+      if (c.ins === '?' && !oddReady) c.ins = null;
       if (two) return;
       let m = rt.insMem[id] || {};
       if (c.ins != null) {
@@ -2084,21 +2114,38 @@ export function processLiveReading(
   const sig = sigOf(r);
 
   if (n.score != null) {
-    if (n.score === rt.still.v) rt.still.n++;
-    else rt.still = { v: n.score, n: 1 };
-    if (rt.still.n >= 2 && rt.still.v != null && rt.still.v > G.score) {
+    if (n.score === rt.still.v) {
+      rt.still.n++;
+      rt.stillMs += dtMs;
+    } else {
+      rt.still = { v: n.score, n: 1 };
+      rt.stillMs = 0;
+    }
+    const scoreLatch = useTime
+      ? rt.still.n >= 2 && rt.stillMs >= (native ? 250 : 700)
+      : rt.still.n >= 2;
+    const scoreSettled = useTime
+      ? rt.still.n >= 3 && rt.stillMs >= (native ? 500 : 1400)
+      : rt.still.n > 2;
+    if (scoreLatch && rt.still.v != null && rt.still.v > G.score) {
       rt.liveScore = rt.still.v;
     }
-    n.score = rt.still.n > 2 ? rt.still.v : null;
+    n.score = scoreSettled ? rt.still.v : null;
   } else {
     n.score = null;
   }
   if (n.score != null && n.score > G.score) rt.liveScore = n.score;
 
   if (n.target != null) {
-    if (n.target === rt.aim.v && n.round === rt.aim.round) rt.aim.n++;
-    else rt.aim = { v: n.target, round: n.round, n: 1 };
-    if (rt.aim.n < 2) n.target = null;
+    if (n.target === rt.aim.v && n.round === rt.aim.round) {
+      rt.aim.n++;
+      rt.aimMs += dtMs;
+    } else {
+      rt.aim = { v: n.target, round: n.round, n: 1 };
+      rt.aimMs = 0;
+    }
+    const aimReady = useTime ? rt.aim.n >= 2 && rt.aimMs >= (native ? 300 : 700) : rt.aim.n >= 2;
+    if (!aimReady) n.target = null;
   }
 
   // Score settled after a play on an unchanged hand signature
@@ -2125,7 +2172,11 @@ export function processLiveReading(
   }
 
   if (!r.kind) {
-    if (++rt.blind === 25) {
+    const prevBlindMs = rt.blindMs;
+    rt.blind++;
+    rt.blindMs += dtMs;
+    const hitBlind = useTime ? prevBlindMs < 17500 && rt.blindMs >= 17500 : rt.blind === 25;
+    if (hitBlind) {
       message = {
         text: 'Watching, but I can’t see your cards or Table Service. Make sure you shared the screen the game is on.',
         kind: 'bad',
@@ -2134,8 +2185,11 @@ export function processLiveReading(
     return { state: G, runtime: rt, dirty: false, changed: false, message, synced: null };
   }
 
-  if (rt.blind >= 25) message = { text: 'Watching.', kind: 'live' };
+  if (useTime ? rt.blindMs >= 17500 : rt.blind >= 25) {
+    message = { text: 'Watching.', kind: 'live' };
+  }
   rt.blind = 0;
+  rt.blindMs = 0;
 
   if (r.kind === 'hand') {
     const cards = r.cards || [];
@@ -2163,13 +2217,24 @@ export function processLiveReading(
     }
 
     if (r.holes || cards.some((c) => !c.sure)) {
-      if (sig === rt.seenSig && ++rt.seenN === 6) {
-        message = {
-          text: 'Watching, but one of your cards is hard to read. Check your hand.',
-          kind: 'bad',
-        };
+      if (sig === rt.seenSig) {
+        const prevSeenMs = rt.seenMs;
+        rt.seenN++;
+        rt.seenMs += dtMs;
+        const warnBad = useTime
+          ? rt.seenN >= 3 && prevSeenMs < 3500 && rt.seenMs >= 3500
+          : rt.seenN === 6;
+        if (warnBad) {
+          message = {
+            text: 'Watching, but one of your cards is hard to read. Check your hand.',
+            kind: 'bad',
+          };
+        }
+      } else {
+        rt.seenSig = sig;
+        rt.seenN = 1;
+        rt.seenMs = 0;
       }
-      rt.seenSig = sig;
       return { state: G, runtime: rt, dirty: false, changed: false, message, synced: null };
     }
   }
@@ -2204,18 +2269,31 @@ export function processLiveReading(
   if (sig !== rt.seenSig) {
     rt.seenSig = sig;
     rt.seenN = 1;
+    rt.seenMs = 0;
     return { state: G, runtime: rt, dirty: false, changed: false, message, synced: null };
   }
 
+  rt.seenN++;
+  rt.seenMs += dtMs;
   const part =
     r.kind === 'hand' &&
     (r.cards || []).length < Math.min(n.handSize || G.handSize, G.deck.length);
-  if (++rt.seenN < (part ? 8 : r.kind === 'shop' ? 3 : 2) || sig === rt.lastSig) {
+  const partialReady = useTime
+    ? rt.seenN >= 3 && rt.seenMs >= (native ? 2500 : 4900)
+    : rt.seenN >= 8;
+  const ready = useTime
+    ? part
+      ? partialReady
+      : r.kind === 'shop'
+        ? rt.seenN >= (native ? 2 : 3) && rt.seenMs >= (native ? 450 : 1400)
+        : rt.seenN >= 2 && rt.seenMs >= (native ? 350 : 700)
+    : rt.seenN >= (part ? 8 : r.kind === 'shop' ? 3 : 2);
+  if (!ready || sig === rt.lastSig) {
     return { state: G, runtime: rt, dirty: false, changed: false, message, synced: null };
   }
 
   if (r.kind === 'hand') {
-    const ok = syncHand(G, rt, r, true, SG);
+    const ok = syncHand(G, rt, r, true, SG, partialReady);
     if (ok) rt.lastSig = sig;
     rt.late = ok && n.target == null ? { was: G.target } : null;
     const bl = blanksMsg(r);

@@ -208,22 +208,32 @@ export interface AppState {
   roundEnded?: boolean;
 }
 
+export interface LiveReadingOptions {
+  dtMs?: number;
+  native?: boolean;
+}
+
 export interface SyncRuntime {
   phase: SyncPhase;
   seenSig: string;
   seenN: number;
+  seenMs: number;
   lastSig: string;
   upIds: number[];
   shopMem: Array<{ key: string; price: number | null } | null>;
   still: { v: number | null; n: number };
+  stillMs: number;
   liveScore: number | null;
   blind: number;
+  blindMs: number;
   said: string;
   oddSig: string;
   oddN: number;
+  oddMs: number;
   insMem: Record<string, { last?: string; sure?: string }>;
   insAt: Array<number | null | undefined>;
   aim: { v?: number | null; round?: number | null; n: number };
+  aimMs: number;
   late: { was: number } | null;
   outKey: string;
   lastVision: VisionSummary | null;

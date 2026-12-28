@@ -747,3 +747,204 @@ describe('Advancing to next round from Table Service', () => {
     expect(G.infs[4].cur[0]).toBe(3.4);
   });
 });
+
+describe('High-FPS time-aware live debouncing (Phase 4 native 10fps / 100ms)', () => {
+  it('ignores 1-frame transient deal glitches and settles a full hand once stable >= 350ms', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 0);
+    const nativeOpts = { dtMs: 100, native: true };
+
+    const glitchFrame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: SAMPLE_HAND.slice(0, 6),
+      holes: 0,
+      num: { round: 1, of: 6, plays: 4, discards: 4, handSize: 8, target: 120, score: 0, money: 15 },
+    };
+    const stableHand: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: SAMPLE_HAND,
+      holes: 0,
+      num: { round: 1, of: 6, plays: 4, discards: 4, handSize: 8, target: 120, score: 0, money: 15, left: 44 },
+    };
+
+    // 1-frame transient animation glitch does not sync
+    let out = processLiveReading(G0, rt0, glitchFrame, SG, nativeOpts);
+    expect(out.changed).toBe(false);
+
+    // 4 frames of stableHand (elapsed 0, 100, 200, 300ms) -> still < 350ms, must not misfire early
+    for (let i = 0; i < 4; i++) {
+      out = processLiveReading(out.state, out.runtime, stableHand, SG, nativeOpts);
+      expect(out.changed).toBe(false);
+    }
+
+    // 5th consecutive matching frame (elapsed 400ms >= 350ms) -> settles cleanly!
+    out = processLiveReading(out.state, out.runtime, stableHand, SG, nativeOpts);
+    expect(out.changed).toBe(true);
+    expect(out.synced).toBe('hand');
+    expect(out.state.hand).toHaveLength(8);
+    expect(out.runtime.phase).toBe('HAND_STABLE');
+  });
+
+  it('debounces animated score ticks at 100ms/frame and settles after >= 500ms of stability', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 0);
+    const nativeOpts = { dtMs: 100, native: true };
+
+    const handFrame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: SAMPLE_HAND,
+      holes: 0,
+      num: { round: 1, plays: 4, discards: 4, handSize: 8, target: 1000, score: 0, money: 15, left: 44 },
+    };
+    let out = processLiveReading(G0, rt0, handFrame, SG, nativeOpts);
+    for (let i = 0; i < 4; i++) {
+      out = processLiveReading(out.state, out.runtime, handFrame, SG, nativeOpts);
+    }
+    expect(out.state.hand).toHaveLength(8);
+
+    // Play 5 Rose cards, new cards dealt while score rolls upward every 100ms
+    const newCards: VisionCard[] = [
+      makeCard(14, 1, 0),
+      makeCard(12, 1, 1),
+      makeCard(10, 1, 2),
+      makeCard(8, 2, 3),
+      makeCard(6, 3, 4),
+      makeCard(3, 1, 5),
+      makeCard(4, 2, 6),
+      makeCard(2, 3, 7),
+    ];
+    for (const animScore of [110, 220, 330, 440, 510]) {
+      out = processLiveReading(
+        out.state,
+        out.runtime,
+        {
+          kind: 'hand',
+          full: true,
+          cards: newCards,
+          holes: 0,
+          num: { round: 1, plays: 3, discards: 4, handSize: 8, target: 1000, score: animScore, money: 15, left: 39 },
+        },
+        SG,
+        nativeOpts
+      );
+    }
+    expect(out.state.plays).toBe(3);
+    // Final score 520 (distinct from predicted 546) holds steady: 1st..5th frames (0..400ms) do NOT settle yet
+    const settledFrame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: newCards,
+      holes: 0,
+      num: { round: 1, plays: 3, discards: 4, handSize: 8, target: 1000, score: 520, money: 15, left: 39 },
+    };
+    for (let i = 0; i < 5; i++) {
+      out = processLiveReading(out.state, out.runtime, settledFrame, SG, nativeOpts);
+      expect(out.synced).toBeNull();
+    }
+    // 6th frame (500ms stable >= 500ms) -> settles score!
+    out = processLiveReading(out.state, out.runtime, settledFrame, SG, nativeOpts);
+    expect(out.synced).toBe('score');
+    expect(out.state.score).toBe(520);
+  });
+
+  it('preserves rt.liveScore into syncShop at 100ms/frame and requires >= 450ms for shop confirmation', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 6);
+    const nativeOpts = { dtMs: 100, native: true };
+    G0.round = 5;
+    G0.target = 3500;
+    G0.plays = 4;
+    G0.discards = 3;
+    G0.levels = [1, 2, 1, 1, 1, 1, 1, 1, 1];
+    G0.infs = [
+      { key: 'pair', v: [8], cur: [], emo: '' },
+      { key: 'duality', v: [15], cur: [], emo: '' },
+      { key: 'solitary', v: [4], cur: [13], emo: '' },
+      { key: 'cornered', v: [15], cur: [], emo: 'delight' },
+      { key: 'austerity', v: [0.3], cur: [1.6], emo: '' },
+    ];
+    const find = (r: number, s: number) => G0.deck.find((c) => c.r === r && c.s === s)!;
+    const played = [find(10, 3), find(7, 3), find(5, 3), find(13, 1), find(5, 1)];
+    const kept = [find(3, 0), find(4, 1), find(2, 1)];
+    const allCards = played.concat(kept);
+
+    const dealFrame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: allCards.map((c, idx) => makeCard(c.r, c.s, idx, { up: false })),
+      holes: 0,
+      num: { round: 5, plays: 4, discards: 3, handSize: 8, target: 3500, score: 0 },
+    };
+    let out = processLiveReading(G0, rt0, dealFrame, SG, nativeOpts);
+    for (let i = 0; i < 4; i++) {
+      out = processLiveReading(out.state, out.runtime, dealFrame, SG, nativeOpts);
+    }
+    expect(out.state.hand).toHaveLength(8);
+
+    // Winning play lands on 9,372 and holds for 300ms (4 frames @ 100ms -> latches liveScore >= 250ms)
+    const scoringFrame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: played
+        .map((c, idx) => makeCard(c.r, c.s, idx, { up: true }))
+        .concat(kept.map((c, idx) => makeCard(c.r, c.s, idx + 5, { up: false }))),
+      holes: 0,
+      num: { round: 5, plays: 4, discards: 3, handSize: 8, target: 3500, score: 9372 },
+    };
+    for (let i = 0; i < 4; i++) {
+      out = processLiveReading(out.state, out.runtime, scoringFrame, SG, nativeOpts);
+    }
+    expect(out.runtime.liveScore).toBe(9372);
+
+    // Table Service opens -> 5 frames (0..400ms < 450ms) do NOT fire early & do NOT wipe liveScore!
+    const shopFrame: VisionReading = {
+      kind: 'shop',
+      full: true,
+      offers: [{ key: 'seal:decay', price: 3 }, null, null, null],
+      num: { money: 15, reroll: 4 },
+    };
+    for (let i = 0; i < 5; i++) {
+      out = processLiveReading(out.state, out.runtime, shopFrame, SG, nativeOpts);
+      expect(out.synced).toBeNull();
+      expect(out.runtime.liveScore).toBe(9372);
+    }
+    // 6th frame (500ms >= 450ms) -> confirms shop, consumes liveScore=9372, auto-fixes Solitary Crown, clears still/liveScore
+    out = processLiveReading(out.state, out.runtime, shopFrame, SG, nativeOpts);
+    expect(out.synced).toBe('shop');
+    expect(out.state.score).toBe(9372);
+    expect(out.state.infs[2].cur[0]).toBe(29);
+    expect(out.runtime.liveScore).toBeNull();
+    expect(out.runtime.stillMs).toBe(0);
+  });
+
+  it('waits >= 2500ms for a partial hand in native mode so Chaos-card hands advance cleanly without flashing mid-deal', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 0);
+    const nativeOpts = { dtMs: 100, native: true };
+    G0.round = 2;
+    G0.target = 225;
+    G0.score = 600;
+    G0.used = 1;
+    G0.gone = [0, 1, 2, 3, 4];
+    rt0.phase = 'SHOP';
+
+    const partialR3: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: SAMPLE_HAND.slice(0, 7),
+      holes: 0,
+      num: { round: 3, plays: 4, discards: 4, handSize: 8, target: 300, score: 0 },
+    };
+
+    let out = processLiveReading(G0, rt0, partialR3, SG, nativeOpts);
+    // Frames 1..25 => elapsed 0..2400ms (< 2500ms) -> must not fire early
+    for (let i = 1; i < 25; i++) {
+      out = processLiveReading(out.state, out.runtime, partialR3, SG, nativeOpts);
+      expect(out.synced).toBeNull();
+    }
+    // Frame 26 => elapsed 2500ms -> advances cleanly!
+    out = processLiveReading(out.state, out.runtime, partialR3, SG, nativeOpts);
+    expect(out.synced).toBe('hand');
+    expect(out.state.round).toBe(3);
+    expect(out.state.hand).toHaveLength(7);
+  });
+});

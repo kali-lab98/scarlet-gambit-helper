@@ -26,6 +26,46 @@
 </header>
 
 <main>
+  <section class="panel" id="desktopBar" hidden>
+    <div class="dt-group dt-lock">
+      <span class="dt-title"><span class="dt-dot" id="dtDot"></span>Desktop Capture</span>
+      <span class="dt-badge" id="dtBadge">Connecting…</span>
+      <button class="main small" id="dtAutoLock">Auto-Lock Silver Palace</button>
+      <select id="dtWindowSelect" aria-label="Game window picker"><option value="">Auto-detect Silver Palace</option></select>
+      <button class="small" id="dtRefreshWin" title="Refresh capturable windows">Refresh</button>
+      <label class="dt-inline">FPS
+        <select id="dtFps" aria-label="Capture FPS">
+          <option value="5">5 fps</option>
+          <option value="10" selected>10 fps</option>
+          <option value="15">15 fps</option>
+        </select>
+      </label>
+    </div>
+    <div class="dt-group dt-overlay">
+      <button class="small" id="dtOverlayToggle" title="Global hotkey Alt+H">Overlay On · Alt+H</button>
+      <label class="dt-chk"><input type="checkbox" id="dtShowHud" checked> HUD Banner</label>
+      <label class="dt-chk"><input type="checkbox" id="dtShowCards" checked> Card Highlights</label>
+      <label class="dt-chk"><input type="checkbox" id="dtShowShop" checked> Shop Highlights</label>
+      <label class="dt-inline">HUD
+        <select id="dtHudCorner" aria-label="HUD position">
+          <option value="top-center">Top Center</option>
+          <option value="top-left">Top Left</option>
+          <option value="top-right">Top Right</option>
+          <option value="bottom-center">Bottom Center</option>
+        </select>
+      </label>
+      <label class="dt-inline">Opacity
+        <input type="range" id="dtOpacity" min="0.25" max="1" step="0.05" value="0.92" aria-label="Overlay opacity">
+        <span class="dt-val" id="dtOpacityVal">92%</span>
+      </label>
+    </div>
+    <div class="dt-group dt-storage">
+      <button class="small" id="dtSaveSnap" title="Global hotkey Alt+S">Save Debug Snapshot (Alt+S)</button>
+      <button class="small" id="dtOpenFolder">Open Folder</button>
+      <span class="dt-msg" id="dtSnapMsg" aria-live="polite"></span>
+    </div>
+  </section>
+
   <section class="panel" id="reader">
     <span class="head">Read my screen</span>
     <button class="main" id="watch">Watch my screen</button>

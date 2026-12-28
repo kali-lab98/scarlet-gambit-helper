@@ -117,6 +117,7 @@ export interface HudNumbers {
 
 export interface VisionDebugCard {
   box: Rect;
+  cardBox?: Rect;
   label: string;
   sure: boolean;
   score: number;

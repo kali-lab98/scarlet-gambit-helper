@@ -9,7 +9,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:legacy": "node test-scoring.js"
+    "test:legacy": "node test-scoring.js",
+    "desktop": "desktop\\.venv\\Scripts\\python.exe desktop/main.py",
+    "desktop:test": "desktop\\.venv\\Scripts\\python.exe -m pytest desktop/tests -v"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

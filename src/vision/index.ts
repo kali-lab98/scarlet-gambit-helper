@@ -1403,19 +1403,26 @@ export function createVision(): VisionAPI {
     oy: number
   ): VisionDebugCard[] {
     const low = cards.length ? Math.max(...cards.map((c) => c.top)) : 0;
-    return cards.map((c, idx) => ({
-      box: { x: c.box.x + ox, y: c.box.y + oy, w: c.box.w, h: c.box.h },
-      label: cardLabel(c.r, c.s),
-      sure: c.score > 0.6 && c.margin > 0.12 && c.sc > 0.7,
-      score: +c.score.toFixed(3),
-      margin: +c.margin.toFixed(3),
-      sc: +c.sc.toFixed(3),
-      ins: c.ins,
-      fit: c.fit ? +c.fit.c.toFixed(3) : undefined,
-      rough: c.rough != null ? +c.rough.toFixed(4) : undefined,
-      up: c.top < low - 0.025 * k,
-      visualIndex: idx,
-    }));
+    return cards.map((c, idx) => {
+      const topY = Math.round(c.top + oy);
+      const cardH = Math.round(c.H);
+      const leftX = Math.max(0, Math.round(c.box.x + ox - c.H * 0.055));
+      const cardW = Math.round(c.H * 0.68);
+      return {
+        box: { x: c.box.x + ox, y: c.box.y + oy, w: c.box.w, h: c.box.h },
+        cardBox: { x: leftX, y: topY, w: cardW, h: cardH },
+        label: cardLabel(c.r, c.s),
+        sure: c.score > 0.6 && c.margin > 0.12 && c.sc > 0.7,
+        score: +c.score.toFixed(3),
+        margin: +c.margin.toFixed(3),
+        sc: +c.sc.toFixed(3),
+        ins: c.ins,
+        fit: c.fit ? +c.fit.c.toFixed(3) : undefined,
+        rough: c.rough != null ? +c.rough.toFixed(4) : undefined,
+        up: c.top < low - 0.025 * k,
+        visualIndex: idx,
+      };
+    });
   }
 
   function holes(cards: RawCard[], k: number, mid?: number): number {
