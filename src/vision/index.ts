@@ -1531,7 +1531,31 @@ export function createVision(): VisionAPI {
 
       const shopRes = readShopInternal(img, F);
       const shop = shopRes.offers;
-      if (shop && (screen || shop.filter((o) => o && o.key).length > 1)) {
+      const matchedShopCount = shop ? shop.filter((o) => o && o.key).length : 0;
+
+      const x0 = Math.max(0, Math.round(F.c - 0.62 * F.k));
+      const y0 = Math.max(0, Math.round((0.655 + handBandDy) * F.k));
+      const bw = Math.min(img.w - x0, Math.round(1.24 * F.k));
+      const bh = Math.min(img.h - y0, Math.round(0.27 * F.k));
+      const handBand: Rect = { x: x0, y: y0, w: bw, h: bh };
+
+      // If only 1 shop slot matched during live watch, verify there isn't an active hand
+      // in the hand band (prevents a 1-slot playfield false positive from locking the app in shop mode).
+      let cards: RawCard[] | null = null;
+      const detectHandCards = (): RawCard[] => {
+        if (cards === null) {
+          cards = cardsIn(normImg(crop(img, x0, y0, bw, bh))).filter(
+            (c) => c.H > 0.145 * F.k && c.H < 0.2 * F.k
+          );
+        }
+        return cards;
+      };
+
+      const shopWins =
+        Boolean(shop) &&
+        (matchedShopCount > 1 || (screen && matchedShopCount === 1 && detectHandCards().length < 4));
+
+      if (shop && shopWins) {
         const numRes = readNumbersInternal(img, F);
         return {
           kind: 'shop',
@@ -1547,34 +1571,30 @@ export function createVision(): VisionAPI {
         };
       }
 
-      const x0 = Math.max(0, Math.round(F.c - 0.62 * F.k));
-      const y0 = Math.max(0, Math.round((0.655 + handBandDy) * F.k));
-      const bw = Math.min(img.w - x0, Math.round(1.24 * F.k));
-      const bh = Math.min(img.h - y0, Math.round(0.27 * F.k));
-      const handBand: Rect = { x: x0, y: y0, w: bw, h: bh };
-      const cards = cardsIn(normImg(crop(img, x0, y0, bw, bh))).filter(
-        (c) => c.H > 0.145 * F.k && c.H < 0.2 * F.k
-      );
-      if (cards.length) {
-        const mx = (cards[0].box.x + cards[cards.length - 1].box.x) / 2 + x0 + 0.04 * F.k;
-        const my = Math.max(...cards.map((c) => c.top)) + y0;
+      const handCardsFound = detectHandCards();
+      if (handCardsFound.length) {
+        const mx =
+          (handCardsFound[0].box.x + handCardsFound[handCardsFound.length - 1].box.x) / 2 +
+          x0 +
+          0.04 * F.k;
+        const my = Math.max(...handCardsFound.map((c) => c.top)) + y0;
         if (
           my > (0.67 + handBandDy) * F.k &&
           my < (0.765 + handBandDy) * F.k &&
           (screen || Math.abs(mx - F.c) < 0.05 * F.k)
         ) {
           const numRes = readNumbersInternal(img, F);
-          const slimCards = slim(cards, F.k).map((c) => ({ ...c, x: c.x + x0 + offX }));
+          const slimCards = slim(handCardsFound, F.k).map((c) => ({ ...c, x: c.x + x0 + offX }));
           return {
             kind: 'hand',
             full: true,
             cards: slimCards,
-            holes: holes(cards, F.k, F.c - x0),
+            holes: holes(handCardsFound, F.k, F.c - x0),
             num: numRes.num,
             sidebar,
             debug: makeDebug(F, {
               handBand,
-              cards: toDebugCards(cards, F.k, x0 + offX, y0 + offY),
+              cards: toDebugCards(handCardsFound, F.k, x0 + offX, y0 + offY),
               hudRois: numRes.hudRois,
               shopSlots: shopRes.debugSlots,
               sidebarSlots: sidebar,

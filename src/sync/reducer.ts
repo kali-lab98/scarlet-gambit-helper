@@ -888,6 +888,20 @@ export function advanceRound(G: AppState, rt: SyncRuntime, SG: EngineLike): void
   G.reroll = 4;
   resetRoundState(G, rt);
   rt.phase = 'IDLE';
+  rt.still = { v: null, n: 0 };
+  rt.liveScore = null;
+  rt.aim = { n: 0 };
+  rt.upIds = [];
+  rt.outKey = '';
+  rt.shopMem = [];
+  rt.insMem = {};
+  rt.insAt = [];
+  rt.oddSig = '';
+  rt.oddN = 0;
+  rt.late = null;
+  rt.seenSig = '';
+  rt.seenN = 0;
+  if (!rt.lastSig.startsWith('shop:')) rt.lastSig = '';
 }
 
 export function startNewGame(
@@ -1118,9 +1132,16 @@ export function syncHand(
     (N.discards != null && N.discards > G.discards) ||
     (N.left != null && G.left != null && N.left > G.left + 4);
 
-  if (live && N.round == null && (G.used || G.gone.length) && (start || up)) return false;
+  const fromShop = rt.phase === 'SHOP';
+  const expectedHand = N.handSize != null && N.handSize >= 5 ? N.handSize : G.handSize;
+
+  if (live && !hasWon(G) && !fromShop && N.round == null && (G.used || G.gone.length) && (start || up)) {
+    return false;
+  }
   if (
     live &&
+    !hasWon(G) &&
+    !fromShop &&
     N.round != null &&
     N.round !== G.round &&
     N.plays == null &&
@@ -1130,12 +1151,24 @@ export function syncHand(
   ) {
     return false;
   }
-  if (hasWon(G) && N.score != null && N.score >= G.target) return false;
-  if (live && hasWon(G) && cards.length < (N.handSize != null && N.handSize >= 5 ? N.handSize : G.handSize)) {
+  if (hasWon(G) && !fromShop && N.round !== G.round + 1 && N.score != null && N.score >= G.target) {
     return false;
   }
+  if (live && hasWon(G) && cards.length < expectedHand) {
+    // Before Table Service opens, ignore leftover cards from the just-won round.
+    // Once returning from Table Service (or when round/score clearly reset), allow debounced partial hands (e.g., Chaos cards).
+    const clearlyNext =
+      fromShop ||
+      (N.round != null && N.round === G.round + 1) ||
+      (N.score === 0 && (start || up));
+    if (!clearlyNext || rt.seenN < 8) return false;
+  }
 
-  if (hasWon(G) || (N.round != null && N.round === G.round + 1 && (start || N.score === 0 || up))) {
+  if (
+    hasWon(G) ||
+    (fromShop && (G.used > 0 || G.gone.length > 0)) ||
+    (N.round != null && N.round === G.round + 1 && (start || N.score === 0 || up))
+  ) {
     advanceRound(G, rt, SG);
   } else if (N.round === 1 && G.round > 1 && (start || N.score === 0)) {
     if (!G.notes.some((q) => q.fresh)) G.notes.push({ fresh: 1 });
@@ -1981,6 +2014,8 @@ export function processLiveReading(
   let message: SyncOutput['message'];
 
   if (r.kind === 'shop') {
+    rt.still = { v: null, n: 0 };
+    rt.liveScore = null;
     (r.offers || []).forEach((o, k) => {
       const m = rt.shopMem[k];
       if (o && o.key && o.price == null && m && m.key === o.key) o.price = m.price;
@@ -2028,8 +2063,10 @@ export function processLiveReading(
   if (n.score != null) {
     if (n.score === rt.still.v) rt.still.n++;
     else rt.still = { v: n.score, n: 1 };
+    n.score = rt.still.n > 2 ? rt.still.v : null;
+  } else {
+    n.score = null;
   }
-  n.score = rt.still.n > 2 ? rt.still.v : null;
   if (n.score != null && n.score > G.score) rt.liveScore = n.score;
 
   if (n.target != null) {
@@ -2151,9 +2188,9 @@ export function processLiveReading(
     return { state: G, runtime: rt, dirty: false, changed: false, message, synced: null };
   }
 
-  rt.lastSig = sig;
   if (r.kind === 'hand') {
     const ok = syncHand(G, rt, r, true, SG);
+    if (ok) rt.lastSig = sig;
     rt.late = ok && n.target == null ? { was: G.target } : null;
     const bl = blanksMsg(r);
     return {
@@ -2171,6 +2208,7 @@ export function processLiveReading(
     };
   }
 
+  rt.lastSig = sig;
   syncShop(G, rt, r, true, SG);
   return {
     state: G,

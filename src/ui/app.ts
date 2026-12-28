@@ -1875,6 +1875,7 @@ export function initApp(): void {
         advanceRound(G, rt, SG);
         sel = [];
         forced = false;
+        ($('shopBox') as HTMLDetailsElement).open = false;
         changed();
         return;
       case 'undo': {

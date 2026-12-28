@@ -3,6 +3,7 @@ import { SG } from '../../src/engine';
 import {
   MAX_HAND_SIZE,
   MIN_HAND_SIZE,
+  advanceRound,
   applyFix,
   clampHandSize,
   dismissNotice,
@@ -511,5 +512,130 @@ describe('Visual card order, sidebar reconciliation & sacrificeBroke diagnosis f
     expect(applyFix(G, diffIdx, sacIdx, SG)).toBe(true);
     expect(G.deck.find((c) => c.id === kRose.id)).toBeUndefined();
     expect(G.notes.some((q) => q.kill === kRose.id)).toBe(false);
+  });
+});
+
+describe('Advancing to next round from Table Service', () => {
+  it('advances cleanly from Table Service to Round 3 even when prior rt.still score is high and N.round/N.score are unread', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 6); // VII Candlelit Dais
+    G0.round = 2;
+    G0.target = 225;
+    G0.score = 1852;
+    G0.plays = 3;
+    G0.discards = 3;
+    G0.used = 1;
+    G0.gone = [0, 1, 2, 3, 4];
+    G0.hand = [5, 6, 7];
+    // Simulate stale high score left over from Round 2
+    rt0.still = { v: 1852, n: 10 };
+    rt0.liveScore = 1852;
+
+    // 1. Table Service opens with 1 item (Decay) for 3 frames -> enters SHOP phase & clears stale score
+    const shopFrame: VisionReading = {
+      kind: 'shop',
+      full: true,
+      offers: [{ key: 'seal:decay', price: 3 }, null, null, null],
+      num: { money: 15, reroll: 4 },
+    };
+    let G = G0;
+    let rt = rt0;
+    for (let i = 0; i < 3; i++) {
+      const out = processLiveReading(G, rt, shopFrame, SG);
+      G = out.state;
+      rt = out.runtime;
+    }
+    expect(rt.phase).toBe('SHOP');
+    expect(rt.still.v).toBeNull();
+    expect(rt.liveScore).toBeNull();
+
+    // 2. Player clicks Next Round in game -> Round 3 deals 8 cards, but OCR misses round & score
+    const r3Cards: VisionCard[] = [
+      makeCard(14, 3, 0),
+      makeCard(13, 3, 1),
+      makeCard(11, 2, 2),
+      makeCard(10, 1, 3),
+      makeCard(9, 0, 4),
+      makeCard(7, 1, 5),
+      makeCard(5, 0, 6),
+      makeCard(3, 2, 7),
+    ];
+    const r3Frame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: r3Cards,
+      holes: 0,
+      num: { plays: 4, discards: 3, handSize: 8, target: 300, score: null, round: null, money: 15 },
+    };
+
+    let out = processLiveReading(G, rt, r3Frame, SG);
+    expect(out.synced).toBeNull(); // frame 1 debouncing
+    out = processLiveReading(out.state, out.runtime, r3Frame, SG);
+    expect(out.synced).toBe('hand');
+    expect(out.changed).toBe(true);
+    expect(out.state.round).toBe(3);
+    expect(out.state.score).toBe(0);
+    expect(out.state.target).toBe(300);
+    expect(out.state.hand).toHaveLength(8);
+    expect(out.runtime.phase).toBe('HAND_STABLE');
+  });
+
+  it('advances from Table Service with a partial hand (e.g. Chaos card hidden) after 8-frame debounce without latching lastSig', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 0);
+    G0.round = 2;
+    G0.target = 225;
+    G0.score = 600;
+    G0.used = 1;
+    G0.gone = [0, 1, 2, 3, 4];
+    rt0.phase = 'SHOP';
+
+    const partialR3: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: [
+        makeCard(14, 3, 0),
+        makeCard(13, 3, 1),
+        makeCard(11, 2, 2),
+        makeCard(10, 1, 3),
+        makeCard(9, 0, 4),
+        makeCard(7, 1, 5),
+        makeCard(5, 0, 6),
+      ], // 7 of 8 cards (e.g. 1 Chaos card)
+      holes: 0,
+      num: { round: 3, plays: 4, discards: 4, handSize: 8, target: 300, score: 0 },
+    };
+
+    let G = G0;
+    let rt = rt0;
+    let lastOut = processLiveReading(G, rt, partialR3, SG);
+    for (let i = 1; i < 8; i++) {
+      lastOut = processLiveReading(lastOut.state, lastOut.runtime, partialR3, SG);
+    }
+    expect(lastOut.synced).toBe('hand');
+    expect(lastOut.state.round).toBe(3);
+    expect(lastOut.state.hand).toHaveLength(7);
+  });
+
+  it('manual advanceRound resets round-scoped runtime buffers without re-importing an open shop', () => {
+    const { state: G, runtime: rt } = startNewGame('red', 0);
+    G.round = 2;
+    G.target = 225;
+    G.score = 1852;
+    rt.still = { v: 1852, n: 8 };
+    rt.liveScore = 1852;
+    rt.lastSig = 'shop:seal:decay:3|15|4';
+
+    advanceRound(G, rt, SG);
+    expect(G.round).toBe(3);
+    expect(G.score).toBe(0);
+    expect(rt.still.v).toBeNull();
+    expect(rt.liveScore).toBeNull();
+    // Keeps shop: lastSig so staying on the shop screen for a moment won't re-populate Round 3 offers
+    expect(rt.lastSig).toBe('shop:seal:decay:3|15|4');
+
+    // If lastSig was a hand signature, advanceRound clears it so the new round's hand can be read immediately
+    rt.lastSig = 'hand:14.3';
+    advanceRound(G, rt, SG);
+    expect(G.round).toBe(4);
+    expect(rt.lastSig).toBe('');
   });
 });
