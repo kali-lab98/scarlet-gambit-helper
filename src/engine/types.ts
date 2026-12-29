@@ -9,7 +9,7 @@ export type Insignia =
   | 'chance'
   | 'chaos';
 
-export type Emotion = '' | 'fear' | 'cunning' | 'delight' | 'lucky';
+export type Emotion = '' | 'fear' | 'cunning' | 'delight' | 'fervour' | 'lucky';
 
 export type SuitIndex = 0 | 1 | 2 | 3;
 
@@ -251,7 +251,7 @@ export interface StatAdj {
 }
 
 export type ShopOffer =
-  | { kind: 'inf'; key: string; v: (number | null)[]; cur: number[]; emo: string; price: number }
+  | { kind: 'inf'; key: string; v: (number | null)[]; cur: number[]; emo: string; price: number; fated?: boolean }
   | { kind: 'lager'; key: number; price: number }
   | { kind: 'seal'; key: string; price: number };
 

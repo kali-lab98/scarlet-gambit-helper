@@ -1,5 +1,6 @@
 import {
   EMO,
+  INF_EMO,
   INS,
   LOUNGES,
   MARKS,
@@ -9,6 +10,7 @@ import {
   cloneState,
   createNewGame,
   createSyncRuntime,
+  maxInfOf,
   resetRoundState,
 } from './state';
 import type {
@@ -128,7 +130,7 @@ export function shopStateOf(G: AppState): ShopState {
     handSize: G.handSize,
     plays: G.base.plays,
     discards: G.base.discards,
-    maxInf: G.maxInf,
+    maxInf: maxInfOf(G),
     money: G.money,
     targets: shopTargets(G),
     offers: G.offers,
@@ -172,10 +174,16 @@ export function makeOffer(id: string, SG: EngineLike, price?: number | null): Sh
   }
   if (o.kind === 'inf') {
     const up = price - o.price;
-    Object.keys(SG.EMO_COST).forEach((e) => {
-      if (e && SG.EMO_COST[e] === up) o.emo = e;
-    });
-    if (up && !o.emo) o.check = 'That price doesn’t match any emotion I know. Check the emotion.';
+    const matches = Object.keys(SG.EMO_COST).filter((e) => e && SG.EMO_COST[e] === up);
+    if (matches.length === 1) {
+      o.emo = matches[0];
+    } else if (matches.length > 1) {
+      o.emo = matches[0];
+      o.emoWarn =
+        '+5 price matches both Delight (1.5× Integrity) and Fervour (+1 Informant Limit). Check the card.';
+    } else if (up) {
+      o.check = 'That price doesn’t match any emotion I know. Check the emotion.';
+    }
   }
   o.price = price;
   return o;
@@ -236,7 +244,8 @@ export function refundOf(
   const back = gone.reduce((a, o) => a + o.price, 0) - spent;
   if (
     fresh.length !== 1 ||
-    G.infs.length !== G.maxInf ||
+    (fresh[0].kind === 'inf' && fresh[0].emo === 'fervour') ||
+    G.infs.length !== maxInfOf(G) ||
     G.sold ||
     back < 1 ||
     gone.some((o) => o.check) ||
@@ -244,7 +253,7 @@ export function refundOf(
   ) {
     return 0;
   }
-  return G.infs.some((q) => saleOf(q, SG) === back) ||
+  return G.infs.some((q) => !q.fated && saleOf(q, SG) === back) ||
     (gone.length === 1 && spent > 0 && Boolean(rt.swapTip[String(fresh[0].key)]))
     ? back
     : 0;
@@ -257,9 +266,11 @@ export function whoSold(
   back: number,
   SG: EngineLike
 ): number {
-  const fit = G.infs.map((_q, k) => k).filter((k) => saleOf(G.infs[k], SG) === back);
+  const fit = G.infs
+    .map((_q, k) => k)
+    .filter((k) => !G.infs[k].fated && saleOf(G.infs[k], SG) === back);
   const tips = (rt.swapTip[String(o.key)] || [])
-    .map((z) => G.infs.findIndex((q) => q.key === z))
+    .map((z) => G.infs.findIndex((q) => q.key === z && !q.fated))
     .filter((k) => k >= 0);
   const both = tips.filter((k) => fit.indexOf(k) >= 0);
   return both.length ? both[0] : fit.length === 1 ? fit[0] : !fit.length && tips.length ? tips[0] : -1;
@@ -267,7 +278,7 @@ export function whoSold(
 
 export function sellOne(G: AppState, k: number, SG: EngineLike): void {
   const g =
-    G.infs.length > G.maxInf
+    G.infs.length > maxInfOf(G)
       ? G.got.filter((item) => item.kind === 'inf' && !item.out).pop()
       : undefined;
   const was = dropInf(G, k, SG);
@@ -293,6 +304,7 @@ export function ownOffer(G: AppState, o: ShopOffer, SG: EngineLike): void {
       v: (o.v || []).map((v, j) => (v == null ? d.v[j][1] : v)),
       cur: (o.cur || []).slice(),
       emo: o.emo || '',
+      fated: Boolean(o.fated),
       isNew: hasWon(G),
     }) as OwnedInformant[];
     adjustInformantStats(G, key, 1, SG);
@@ -577,19 +589,41 @@ export function revertFix(G: AppState, n: NoticeItem): void {
   delete n.done;
 }
 
-export function autoFix(G: AppState, n: NoticeItem): void {
+function isStepMultiple(delta: number, step: number): boolean {
+  const q = delta / step;
+  return Math.abs(q - Math.round(q)) < 1e-4;
+}
+
+function isPlausibleCur(
+  n: NoticeItem,
+  f: Extract<DiagnoseCause, { kind: 'cur' | 'both' }>,
+  SG?: EngineLike
+): boolean {
+  const inf = n.infs?.[f.inf];
+  if (!inf) return false;
+  const step = inf.v?.[0];
+  if (typeof step !== 'number' || !(step > 0) || inf.key === 'education') return true;
+  const base = SG?.INF[inf.key]?.cur?.[f.j]?.[1];
+  if (base != null && isStepMultiple(f.value - base, step)) return true;
+  return isStepMultiple(f.value - (inf.cur?.[f.j] ?? 0), step);
+}
+
+export function autoFix(G: AppState, n: NoticeItem, SG?: EngineLike): void {
   const fix = n.fix || [];
   const left = fix.filter((f) => {
     if (f.kind !== 'cardIns' && f.kind !== 'held') return true;
     const c = getCard(G, f.id);
     return !(c && c.saw != null && c.saw !== f.ins);
   });
-  const f =
+  let f =
     fix[0] && fix[0].kind === 'level' && fix[0].luck
       ? fix[0]
       : left.length === 1 && (left[0].kind === 'level' || left[0].kind === 'cur' || left[0].kind === 'both')
         ? left[0]
         : null;
+  if (f && (f.kind === 'cur' || f.kind === 'both') && !isPlausibleCur(n, f, SG)) {
+    f = null;
+  }
   if (f) {
     n.done = fix.indexOf(f);
     changeFix(G, f, n);
@@ -669,7 +703,7 @@ export function compareScore(G: AppState, rt: SyncRuntime, actual: number, SG: E
     gap,
   };
   G.notes.push(n);
-  autoFix(G, n);
+  autoFix(G, n, SG);
 }
 
 export function fixText(
@@ -678,7 +712,7 @@ export function fixText(
   note: NoticeItem,
   SG: EngineLike
 ): string {
-  const E = (e: string) => (EMO[e] || e).split(' (')[0];
+  const E = (e: string) => (INF_EMO[e] || EMO[e] || e).split(' (')[0];
   const N = (e: string) => (INS[e] || e).split(' (')[0];
   const cardById = (id: number) => note.hand?.find((q) => q.id === id);
   const infName = (inf: number) => (note.infs && note.infs[inf] ? SG.INF[note.infs[inf].key].n : '');
@@ -1057,7 +1091,8 @@ export function reconcileSidebar(
   // Case 1: No Informants entered yet — adopt cleanly in top-to-bottom order.
   if (!G.infs.length) {
     const added: string[] = [];
-    recognized.slice(0, G.maxInf).forEach(({ slot, key }) => {
+    recognized.forEach(({ slot, key }) => {
+      if (G.infs.length >= maxInfOf(G) && slot.emo !== 'fervour') return;
       const d = SG.INF[key];
       G.infs.push({
         key,
@@ -1887,7 +1922,9 @@ export function syncShop(
   yes.forEach((o) => {
     const sum = refund || G.sold || 0;
     const k =
-      o.kind === 'inf' && sum && G.infs.length >= G.maxInf ? whoSold(G, rt, o, sum, SG) : -1;
+      o.kind === 'inf' && o.emo !== 'fervour' && sum && G.infs.length >= maxInfOf(G)
+        ? whoSold(G, rt, o, sum, SG)
+        : -1;
     const out = k >= 0 ? dropInf(G, k, SG) : null;
     if (o.kind === 'inf') G.sold = out ? 0 : sum;
     recordGot(

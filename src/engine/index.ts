@@ -244,7 +244,7 @@ export function createEngine(): EngineAPI {
       v: [['Extra triggers', 1]],
       again: (I, c) => (isEven(c) ? I.v[0] : 0),
     },
-    rhythm: growing('Rhythm Crown', 'Gains +8 Chips if the cards played include a Straight.', 5, (p) => yes(p.straight), true, 8),
+    rhythm: growing('Rhythm Crown', 'Gains +15 Chips if the cards played include a Straight.', 5, (p) => yes(p.straight), true, 15),
     leap: passive('Leap of Faith', 'Straights may skip 1 rank between cards.', 7, { rule: 'leap' }),
     narrow: times('Straight and Narrow', '8× Integrity if the cards played include a Straight.', 8, has('straight'), 8, true),
     ensemble: passive('Ensemble', 'All cards count as face cards.', 5, { rule: 'allFace' }),
@@ -375,19 +375,13 @@ export function createEngine(): EngineAPI {
     education: growing('Higher Education', 'Gains +1 Chip for each level of the hand type played.', 5, (p) => p.level, true, 1),
     diversity: {
       n: 'Diversity Set',
-      text: '+60 Chips if at least 2 cards score and all have different point values.',
+      text: '+60 Chips if at least 2 cards score and all have different ranks.',
       price: 3,
       v: [['Chips', 60]],
       end: (I, p, a) => { if (p.sc >= 2 && p.diffVals) a.c += I.v[0]; },
     },
     cajoling: growing('Cajoling', 'Gains +50 Chips when you play a Straight with 3 cards of the same suit.', 5, (p) => yes(p.straight && p.suit3), true, 50),
-    complete: {
-      n: 'Complete Set',
-      text: '+4 Integrity if 5 cards played all score.',
-      price: 5,
-      v: [['Integrity', 4]],
-      end: (I, p, a) => { if (p.sc === 5) a.i += I.v[0]; },
-    },
+    complete: growing('Complete Set', 'Gains +4 Integrity if 5 cards played all score.', 5, (p) => yes(p.sc === 5), false, 4),
     duality: {
       n: 'Duality Crown',
       text: '+15 Integrity if only 2 cards played score.',
@@ -460,7 +454,7 @@ export function createEngine(): EngineAPI {
       x.infs.push({
         d,
         v: q.v.map((val, idx) => (val == null ? (d.v[idx] ? d.v[idx][1] : 0) : val)),
-        cur: q.cur.slice(),
+        cur: (d.cur || []).map((z, idx) => (q.cur && q.cur[idx] != null ? q.cur[idx] : z[1])),
         emo: q.emo || '',
       });
     });
@@ -584,7 +578,7 @@ export function createEngine(): EngineAPI {
     for (k = 0; k < n; k++) {
       if (!(P.mask & (1 << k))) continue;
       c = cards[k]; sc++;
-      const cv = chipValue(c), bit = cv === 50 ? 1 : 1 << cv;
+      const cv = chipValue(c), bit = c.ins === 'chaos' ? 1 : 1 << c.r;
       if (seen & bit) P.diffVals = false;
       seen |= bit;
       let ins = c.ins;
@@ -1066,7 +1060,7 @@ export function createEngine(): EngineAPI {
   }
 
   // ---------- Table Service: what is worth buying ----------
-  const EMO_COST: Record<string, number> = { '': 0, fear: 2, cunning: 3, delight: 5 };
+  const EMO_COST: Record<string, number> = { '': 0, fear: 2, cunning: 3, delight: 5, fervour: 5 };
   const NOT_RATED: Record<string, string> = {
     silverium: 'Pays 4 Insider Info every round. No points of its own.',
     quaffer: 'Pays 1 Insider Info every round for each Lager you’ve drunk. No points of its own.',
@@ -1110,7 +1104,7 @@ export function createEngine(): EngineAPI {
     if (d.chk && o.v.some((q) => q == null)) return 'Type the number from the card first. The published one looks unreliable.';
     if (NOT_RATED[o.key]) {
       const startVals = (d.cur || []).map((q) => q[1]);
-      if (!d.cur || o.cur.every((q, k) => q === startVals[k])) return o.emo ? '' : NOT_RATED[o.key];
+      if (!d.cur || o.cur.every((q, k) => q === startVals[k])) return o.emo && o.emo !== 'fervour' ? '' : NOT_RATED[o.key];
     }
     return '';
   }
@@ -1162,7 +1156,7 @@ export function createEngine(): EngineAPI {
     items.forEach((o) => {
       if (o.kind === 'lager') B.levels[o.key]++;
       else if (o.kind === 'seal') { if (SEALS[o.key]) B.seals.push(o.key); }
-      else { B.infs = insertInf(B.infs, { key: o.key, v: o.v, cur: o.cur, emo: o.emo }); adj(o.key, 1); }
+      else { B.infs = insertInf(B.infs, { key: o.key, v: o.v, cur: o.cur, emo: o.emo, fated: o.fated }); adj(o.key, 1); }
     });
     return B;
   }
@@ -1331,13 +1325,17 @@ export function createEngine(): EngineAPI {
     function late(f: number): boolean { return Date.now() - t0 > budget * f; }
     function counts(ids: number[]): { inf: number; seal: number } {
       let a = 0, b = 0;
-      ids.forEach((k) => { if (st.offers[k].kind === 'inf') a++; else if (st.offers[k].kind === 'seal') b++; });
+      ids.forEach((k) => {
+        const o = st.offers[k];
+        if (o.kind === 'inf') { if (o.emo !== 'fervour') a++; }
+        else if (o.kind === 'seal') b++;
+      });
       return { inf: a, seal: b };
     }
 
     const base = run(option([], null), 24);
     let drops: (number | null)[] = [null];
-    if (room <= 0 && ratable.some((k) => st.offers[k].kind === 'inf')) {
+    if (room <= 0 && ratable.some((k) => st.offers[k].kind === 'inf' && st.offers[k].emo !== 'fervour')) {
       drops = st.informants.map((_q, k) => k)
         .filter((k) => !st.informants[k].fated && !NOT_RATED[st.informants[k].key])
         .map((k) => run(option([], k), 16))
@@ -1521,7 +1519,8 @@ export function createEngine(): EngineAPI {
     }
     function raised(d: number): number[] { const l = state.levels.slice(); l[type] += d; return l; }
     infs.forEach((q, k) => {
-      ['', 'fear', 'cunning', 'delight'].forEach((e) => {
+      const emos = q.emo === 'delight' ? ['fervour', '', 'fear', 'cunning', 'delight'] : ['', 'fear', 'cunning', 'delight'];
+      emos.forEach((e) => {
         if (e !== q.emo) hit({ kind: 'infEmo', inf: k, emo: e }, score(null, withInf(k, { emo: e })));
       });
     });

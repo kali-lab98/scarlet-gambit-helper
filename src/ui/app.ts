@@ -12,14 +12,17 @@ import TickerWorker from './ticker.worker?worker&inline';
 import {
   DOES,
   EMO,
+  INF_EMO,
   INS,
   LOOK,
   LOUNGES,
   WHO,
   createSyncRuntime,
+  fervourCount,
   loadCalibration,
   loadState,
   loadUndoStack,
+  maxInfOf,
   popUndo,
   pushUndo,
   saveCalibration,
@@ -161,6 +164,12 @@ function informantBadges(q: OwnedInformant): string {
   if (q.emo === 'delight') badges.push('<span class="tbadge delight">Delight ×1.5</span>');
   else if (q.emo === 'cunning') badges.push('<span class="tbadge add">Cunning +10</span>');
   else if (q.emo === 'fear') badges.push('<span class="tbadge rule">Fear +50</span>');
+  else if (q.emo === 'fervour') {
+    badges.push('<span class="tbadge fervour" title="Increases Informant Limit by +1">Fervour +1</span>');
+  }
+  if (q.fated) {
+    badges.push('<span class="tbadge fate" title="Cannot be sold or destroyed">Fate</span>');
+  }
   return badges.length ? '<div class="inf-badges">' + badges.join('') + '</div>' : '';
 }
 
@@ -831,18 +840,19 @@ export function initApp(): void {
 
   // ---------- Rendering helpers ----------
   function soldHtml(): string {
-    const over = G.infs.length > G.maxInf;
+    const cap = maxInfOf(G);
+    const over = G.infs.length > cap;
     if (!over && !G.sold) return '';
     const last = over ? G.got.filter((g) => g.kind === 'inf').pop() : undefined;
     const fits = (k: number) => (G.sold || 0) > 0 && saleOf(G.infs[k], SG) === G.sold;
     const list = G.infs
       .map((_q, k) => k)
-      .filter((k) => !last || G.infs[k].key !== String(last.key))
+      .filter((k) => !G.infs[k].fated && (!last || G.infs[k].key !== String(last.key)))
       .sort((a, b) => Number(fits(b)) - Number(fits(a)) || a - b);
     return (
       '<div class="notice ask"><span>' +
       (over
-        ? 'You now have ' + G.infs.length + ' Informants but only ' + G.maxInf + ' slots. Which one did you sell?'
+        ? 'You now have ' + G.infs.length + ' Informants but only ' + cap + ' slots. Which one did you sell?'
         : 'Your Insider Info went up by ' + G.sold + ', so it looks like you sold an Informant. Which one?') +
       '</span><div class="row">' +
       list.map((k) => '<button data-sold="' + k + '">' + SG.INF[G.infs[k].key].n + '</button>').join('') +
@@ -1358,7 +1368,23 @@ export function initApp(): void {
           : '');
 
     // Informants with trigger-order & role badges
-    $('infCount').textContent = G.infs.length + '/' + G.maxInf;
+    const ferv = fervourCount(G.infs);
+    const cap = maxInfOf(G);
+    const infCountEl = $('infCount');
+    infCountEl.innerHTML =
+      '<span title="' +
+      (ferv ? 'Base ' + G.maxInf + ' + ' + ferv + ' from Fervour' : 'Informant limit') +
+      '">' +
+      G.infs.length +
+      '/' +
+      cap +
+      '</span>' +
+      '<span class="inf-limit-step">' +
+      '<button class="small" data-maxinf="-1" aria-label="Lower Informant limit" title="Lower base Informant limit"' +
+      (G.maxInf <= 1 ? ' disabled' : '') +
+      '>−</button>' +
+      '<button class="small" data-maxinf="1" aria-label="Raise Informant limit" title="Raise base Informant limit">+</button>' +
+      '</span>';
     $('infs').innerHTML = G.infs
       .map((q, k) => {
         const d = SG.INF[q.key];
@@ -1416,14 +1442,19 @@ export function initApp(): void {
           '<label>Emotion <select data-emo="' +
           k +
           '">' +
-          opts(EMO, q.emo) +
-          '</select></label></div>' +
+          opts(INF_EMO, q.emo) +
+          '</select></label>' +
+          '<label class="fate-chk" title="Fate: Cannot be sold or destroyed"><input type="checkbox" data-fate="' +
+          k +
+          '"' +
+          (q.fated ? ' checked' : '') +
+          '> Fate</label></div>' +
           (d.chk ? '<p class="chk">The published number looks unreliable. Copy it from your card.</p>' : '') +
           '</div>'
         );
       })
       .join('');
-    ($('addInf') as HTMLInputElement).disabled = G.infs.length >= G.maxInf + 2;
+    ($('addInf') as HTMLInputElement).disabled = G.infs.length >= cap + 2;
     drawReader();
     drawShop();
 
@@ -1752,6 +1783,7 @@ export function initApp(): void {
           rate = '<p>You’re already holding 2 Wax Seals.</p>';
         }
         if (o.check) rate += '<p class="chk">' + o.check + '</p>';
+        if (o.emoWarn) rate += '<p class="chk">' + o.emoWarn + '</p>';
         return (
           '<div class="offer inf' +
           (R && R.best.ids.indexOf(k) >= 0 ? ' best' : '') +
@@ -1802,8 +1834,13 @@ export function initApp(): void {
               '<label>Emotion <select data-oe="' +
               k +
               '">' +
-              opts(EMO, o.emo) +
-              '</select></label>'
+              opts(INF_EMO, o.emo) +
+              '</select></label>' +
+              '<label class="fate-chk" title="Fate: Cannot be sold or destroyed"><input type="checkbox" data-ofate="' +
+              k +
+              '"' +
+              (o.fated ? ' checked' : '') +
+              '> Fate</label>'
             : '') +
           '</div></div>'
         );
@@ -1957,11 +1994,19 @@ export function initApp(): void {
       changed();
       return;
     }
+    if (d.maxinf != null) {
+      const nv = Math.max(1, G.maxInf + +d.maxinf);
+      if (nv === G.maxInf) return;
+      snap();
+      G.maxInf = nv;
+      changed();
+      return;
+    }
     if (d.sold != null) {
       snap();
       if (d.sold !== 'none') sellOne(G, +d.sold, SG);
       else {
-        G.maxInf = Math.max(G.maxInf, G.infs.length);
+        G.maxInf = Math.max(G.maxInf, G.infs.length - fervourCount(G.infs));
         G.sold = 0;
       }
       changed();
@@ -2310,6 +2355,16 @@ export function initApp(): void {
         of.price += (SG.EMO_COST[t.value] || 0) - (SG.EMO_COST[of.emo] || 0);
         of.emo = t.value;
         of.check = '';
+        of.emoWarn = '';
+      }
+      changed();
+      return;
+    }
+    if (d.ofate != null) {
+      snap();
+      const of = G.offers[+d.ofate];
+      if (of && of.kind === 'inf') {
+        of.fated = (t as HTMLInputElement).checked;
       }
       changed();
       return;
@@ -2318,6 +2373,13 @@ export function initApp(): void {
       snap();
       G.infs[+d.emo].emo = t.value;
       G.infs[+d.emo].manual = true;
+      changed();
+      return;
+    }
+    if (d.fate != null) {
+      snap();
+      G.infs[+d.fate].fated = (t as HTMLInputElement).checked;
+      G.infs[+d.fate].manual = true;
       changed();
       return;
     }
@@ -2405,6 +2467,7 @@ export function initApp(): void {
         set = () => {
           G.offers[+d.op!].price = Math.max(0, v);
           G.offers[+d.op!].check = '';
+          G.offers[+d.op!].emoWarn = '';
         };
       }
     } else if (d.ov) {

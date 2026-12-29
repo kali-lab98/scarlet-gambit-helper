@@ -16,7 +16,7 @@ export type ImageInput =
   | { w: number; h: number; d: Uint8ClampedArray; data?: Uint8ClampedArray }
   | { w: number; h: number; data: Uint8ClampedArray; d?: Uint8ClampedArray };
 
-export type EmotionKey = '' | 'fear' | 'cunning' | 'delight';
+export type EmotionKey = '' | 'fear' | 'cunning' | 'delight' | 'fervour';
 
 export type InsigniaKey =
   | ''

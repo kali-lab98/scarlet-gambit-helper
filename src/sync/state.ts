@@ -18,7 +18,7 @@ export const LOUNGES: Array<[string, number[], number]> = [
   ['V  Round Table Hall', [], 12],
   ['VI  Velvet Chamber', [], 12],
   ['VII  Candlelit Dais', [], 12],
-  ['VIII  Scarlet Depths', [], 12],
+  ['VIII  Scarlet Depths', [], 14],
 ];
 
 export const T20: number[] = (() => {
@@ -74,6 +74,21 @@ export const EMO: Record<string, string> = {
   cunning: 'Cunning (+10 Integrity)',
   delight: 'Delight (1.5× Integrity)',
 };
+
+export const INF_EMO: Record<string, string> = {
+  ...EMO,
+  fervour: 'Fervour (+1 Informant Limit)',
+};
+
+export function fervourCount(infs: Array<{ emo?: string }>): number {
+  let n = 0;
+  for (let i = 0; i < infs.length; i++) if (infs[i].emo === 'fervour') n++;
+  return n;
+}
+
+export function maxInfOf(G: Pick<AppState, 'maxInf' | 'infs'>): number {
+  return G.maxInf + fervourCount(G.infs);
+}
 
 export const MARKS: Record<string, string> = {
   empowerment: 'bellow',
@@ -209,7 +224,11 @@ export function cloneRuntime(rt: SyncRuntime): SyncRuntime {
   return JSON.parse(JSON.stringify(rt)) as SyncRuntime;
 }
 
-export function migrateState(raw: unknown, SG: EngineLike, autoFixFn?: (G: AppState, n: AppState['notes'][number]) => void): AppState {
+export function migrateState(
+  raw: unknown,
+  SG: EngineLike,
+  autoFixFn?: (G: AppState, n: AppState['notes'][number], SG?: EngineLike) => void
+): AppState {
   let G = (raw && typeof raw === 'object' ? raw : null) as AppState | null;
   if (!G || !Array.isArray(G.deck)) {
     return createNewGame('red', 0);
@@ -227,7 +246,28 @@ export function migrateState(raw: unknown, SG: EngineLike, autoFixFn?: (G: AppSt
     G.paid = 0;
   }
   if (!G.visualOrder) G.visualOrder = [];
-  if (G.infs.length > G.maxInf) {
+  (G.infs || []).forEach((q) => {
+    const d = SG.INF[q.key];
+    if (!d) return;
+    if (!Array.isArray(q.v)) q.v = [];
+    d.v.forEach((z, j) => {
+      if (q.v[j] == null) q.v[j] = z[1];
+    });
+    if (!Array.isArray(q.cur)) q.cur = [];
+    (d.cur || []).forEach((z, j) => {
+      if (q.cur[j] == null) q.cur[j] = z[1];
+    });
+  });
+  (G.offers || []).forEach((o) => {
+    if (o.kind !== 'inf') return;
+    const d = SG.INF[o.key];
+    if (!d) return;
+    if (!Array.isArray(o.cur)) o.cur = [];
+    (d.cur || []).forEach((z, j) => {
+      if (o.cur[j] == null) o.cur[j] = z[1];
+    });
+  });
+  if (G.infs.length > maxInfOf(G)) {
     G.got.forEach((g) => {
       const m = g.kind === 'inf' && g.note && /you paid (\d+)/.exec(g.note);
       if (m && g.o.price > +m[1]) {
@@ -246,7 +286,7 @@ export function migrateState(raw: unknown, SG: EngineLike, autoFixFn?: (G: AppSt
       latest.fix = SG.diagnose(G.last.st, G.last.mask, actual);
     }
     latest.gap = latest.fix.length ? null : SG.explainGap(G.last.st, G.last.mask, actual);
-    if (autoFixFn) autoFixFn(G, latest);
+    if (autoFixFn) autoFixFn(G, latest, SG);
   }
   return G;
 }
@@ -262,7 +302,7 @@ function getDefaultStorage(): Storage | null {
 export function loadState(
   SG: EngineLike,
   storage: Storage | null = getDefaultStorage(),
-  autoFixFn?: (G: AppState, n: AppState['notes'][number]) => void
+  autoFixFn?: (G: AppState, n: AppState['notes'][number], SG?: EngineLike) => void
 ): AppState {
   let raw: unknown = null;
   if (storage) {

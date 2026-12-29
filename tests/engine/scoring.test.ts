@@ -403,6 +403,96 @@ describe('Real mismatch regressions', () => {
     expect(gap!.dC).toBe(-40);
     expect(gap!.dI).toBe(-27);
   });
+
+  it('handles Fervour (+1 Informant Limit, +5 price) and Rhythm Crown (+15 Chips) from the 2026-12-28 One Pair (1,820 vs 2,730)', () => {
+    expect(SG.INF.rhythm.v[0][1]).toBe(15);
+    expect(SG.EMO_COST.fervour).toBe(5);
+
+    const hand = cards('JM JS');
+    const all = (1 << hand.length) - 1;
+    const baseInfs = [inf('diversity'), inf('pair'), inf('gemini')];
+
+    // With Fervour (no score multiplier), J Moon + J Snowflake One Pair Lv3 = (60+10+10+50) * (6+8) = 130 * 14 = 1820
+    const fervSt: SolverState = {
+      hand,
+      deck: [],
+      allDeck: deckAll,
+      fullSize: 52,
+      levels: lv({ 1: 3, 4: 2, 8: 2 }),
+      informants: baseInfs.concat([inf('rhythm', { emo: 'fervour', fated: true })]),
+      plays: 4,
+      discards: 0,
+      handSize: 8,
+      remaining: 6000,
+    };
+    expect(SG.explain(fervSt, all).score).toBe(1820);
+
+    // If misread as Delight (+5 price collision), predicts 2730 and diagnose() proposes Fervour first!
+    const delSt: SolverState = {
+      ...fervSt,
+      informants: baseInfs.concat([inf('rhythm', { emo: 'delight' })]),
+    };
+    expect(SG.explain(delSt, all).score).toBe(2730);
+    const why = SG.diagnose(delSt, all, 1820);
+    expect(why[0]).toEqual({ kind: 'infEmo', inf: 3, emo: 'fervour' });
+    expect(why.some((w) => w.kind === 'infEmo' && w.inf === 3 && w.emo === '')).toBe(true);
+
+    // Shop advisor buys a Fervour Informant even at full slots (room === 0) without dropping an existing Informant
+    const fullShop = runShop({
+      max: 2,
+      inf: [inf('pair', { fated: true }), inf('gemini', { fated: true })],
+      lv: { 1: 3 },
+      t: [1000, 1500, 2000, 3000],
+      offers: [oi('duality', 9, { emo: 'fervour' })],
+    });
+    expect(fullShop.best.ids).toEqual([0]);
+    expect(fullShop.best.drop).toBeNull();
+  });
+
+  it('grows Complete Set (+4 Integrity) when all 5 played cards score and applies Current Integrity to all plays (2026-12-28: 2,268 & 5,040)', () => {
+    const infsAt4 = [
+      inf('diversity'),
+      inf('pair'),
+      inf('gemini'),
+      inf('rhythm', { emo: 'fervour', fated: true }),
+      inf('complete', { cur: [4] }),
+    ];
+    // Round 9: Complete Set already at +4 -> 2-card One Pair (8R 8S) doesn't grow it, still adds +4: 126 * 18 = 2268
+    expect(score('8R 8S', { lv: { 1: 3 }, inf: infsAt4, plays: 3, disc: 3 })).toBe(2268);
+
+    // Round 10: 5-card Straight (9R 8S 7R 6F 5F) -> all 5 cards score, Complete Set grows +4 -> +8 before scoring: 240 * 21 = 5040
+    const stHand = cards('9R 8S 7R 6F 5F');
+    const all = (1 << stHand.length) - 1;
+    const st: SolverState = {
+      hand: stHand,
+      deck: [],
+      allDeck: deckAll,
+      fullSize: 52,
+      levels: lv({ 1: 3, 4: 4, 8: 2 }),
+      informants: infsAt4,
+      plays: 4,
+      discards: 3,
+      handSize: 8,
+      remaining: 10000,
+    };
+    expect(SG.explain(st, all).score).toBe(5040);
+    expect(SG.afterPlay(st, all)[3][0]).toBe(15); // Rhythm Crown 0 -> 15
+    expect(SG.afterPlay(st, all)[4][0]).toBe(8);  // Complete Set 4 -> 8
+  });
+
+  it('triggers Diversity Set (+60 Chips) on distinct ranks even when K/Q/J/10 share chip value 10 (2026-12-28 Straight: 8,877 vs 6,897)', () => {
+    const infs = [
+      inf('diversity'),
+      inf('pair'),
+      inf('gemini'),
+      inf('rhythm', { cur: [15], emo: 'fervour', fated: true }),
+      inf('complete', { cur: [16] }),
+    ];
+    // K, Q, J, 10, 9 all have distinct ranks -> Diversity Set adds +60 Chips: (130+49+60+30) * (13+20) = 269 * 33 = 8877
+    expect(score('KR QF JM 10F 9S', { lv: { 1: 3, 4: 4, 8: 2 }, inf: infs, plays: 3, disc: 0 })).toBe(8877);
+    // Repeated rank (One Pair of Jacks) does NOT trigger Diversity Set
+    expect(score('JM JS', { lv: { 1: 3 }, inf: [inf('diversity')] })).toBe((60 + 20) * 6);
+  });
 });
 
 describe('Phase 1 engine fixes', () => {

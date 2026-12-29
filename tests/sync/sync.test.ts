@@ -8,10 +8,14 @@ import {
   clampHandSize,
   dismissNotice,
   fixText,
+  makeOffer,
   performAction,
   processLiveReading,
   processStaticReading,
+  saleOf,
+  shopStateOf,
   startNewGame,
+  whoSold,
 } from '../../src/sync/reducer';
 import {
   MAX_UNDO,
@@ -21,6 +25,7 @@ import {
   loadCalibration,
   loadState,
   loadUndoStack,
+  maxInfOf,
   popUndo,
   pushUndo,
   saveCalibration,
@@ -946,5 +951,91 @@ describe('High-FPS time-aware live debouncing (Phase 4 native 10fps / 100ms)', (
     expect(out.synced).toBe('hand');
     expect(out.state.round).toBe(3);
     expect(out.state.hand).toHaveLength(7);
+  });
+});
+
+describe('Fervour (+1 Informant Limit) & Fate support', () => {
+  it('increases effective maxInf via Fervour, warns on +5 shop ambiguity, skips Fate on sale matching, and applies Fervour fix', () => {
+    const { state: G, runtime: rt } = startNewGame('red', 7);
+    expect(maxInfOf(G)).toBe(5);
+
+    // +5 price on Rhythm Crown (base 5 -> 10) flags emoWarn without corrupting price check
+    const offer = makeOffer('inf:rhythm', SG, 10);
+    expect(offer.kind).toBe('inf');
+    if (offer.kind === 'inf') {
+      expect(offer.price).toBe(10);
+      expect(offer.emo).toBe('delight');
+      expect(offer.check).toBeUndefined();
+      expect(offer.emoWarn).toContain('Fervour');
+    }
+
+    // Sale value of Rhythm Crown + Fervour matches in-game 5
+    expect(saleOf({ key: 'rhythm', v: [15], cur: [0], emo: 'fervour' }, SG)).toBe(5);
+
+    // Simulate 1820 vs 2730 mismatch with Rhythm Crown mistakenly set to Delight
+    G.levels = [1, 3, 1, 1, 2, 1, 1, 1, 2];
+    G.discards = 0;
+    G.target = 6000;
+    G.infs = [
+      { key: 'diversity', v: [60], cur: [], emo: '', fated: true },
+      { key: 'pair', v: [8], cur: [], emo: '' },
+      { key: 'gemini', v: [50], cur: [], emo: '', fated: true },
+      { key: 'rhythm', v: [15], cur: [0], emo: 'delight', fated: true },
+    ];
+    const jMoon = G.deck.find((c) => c.r === 11 && c.s === 3)!;
+    const jSnow = G.deck.find((c) => c.r === 11 && c.s === 2)!;
+    G.hand = [jMoon.id, jSnow.id];
+
+    expect(performAction(G, rt, 'play', [jMoon.id, jSnow.id], 1820, SG)).toBe(true);
+    const diffIdx = G.notes.findIndex((q) => Boolean(q.diff));
+    expect(diffIdx).toBeGreaterThanOrEqual(0);
+    const note = G.notes[diffIdx];
+    const fervIdx = note.fix!.findIndex((f) => f.kind === 'infEmo' && f.emo === 'fervour');
+    expect(fervIdx).toBe(0);
+    expect(fixText(G, note.fix![fervIdx], note, SG)).toBe('Rhythm Crown has Fervour');
+
+    // Applying the Fervour fix switches Rhythm Crown to fervour and lifts maxInfOf from 5 -> 6!
+    expect(applyFix(G, diffIdx, fervIdx, SG)).toBe(true);
+    expect(G.infs[3].emo).toBe('fervour');
+    expect(maxInfOf(G)).toBe(6);
+    expect(shopStateOf(G).maxInf).toBe(6);
+
+    // whoSold never picks a fated Informant
+    expect(whoSold(G, rt, makeOffer('inf:elite', SG, 4), 1, SG)).toBe(1); // Pair Crown (not fated, sale=1)
+    G.infs[1].fated = true;
+    expect(whoSold(G, rt, makeOffer('inf:elite', SG, 4), 1, SG)).toBe(-1);
+  });
+
+  it('refuses to auto-apply an implausible growing Informant total (e.g. Rhythm Crown +36 when step is +15)', () => {
+    const { state: G, runtime: rt } = startNewGame('red', 7);
+    G.levels = [1, 3, 1, 1, 2, 1, 1, 1, 2];
+    G.plays = 3;
+    G.discards = 3;
+    G.target = 8000;
+    G.infs = [
+      { key: 'pair', v: [8], cur: [], emo: '' },
+      { key: 'gemini', v: [50], cur: [], emo: '' },
+      { key: 'rhythm', v: [15], cur: [0], emo: 'fervour', fated: true },
+    ];
+    const eightR = G.deck.find((c) => c.r === 8 && c.s === 0)!;
+    const eightS = G.deck.find((c) => c.r === 8 && c.s === 2)!;
+    eightR.saw = '';
+    eightS.saw = '';
+    G.hand = [eightR.id, eightS.id];
+
+    // Score 2268 = (126 + 36) * 14: diagnose finds cur=36 on Rhythm Crown, but 36 is not a multiple of 15
+    expect(performAction(G, rt, 'play', [eightR.id, eightS.id], 2268, SG)).toBe(true);
+    const note = G.notes.find((q) => Boolean(q.diff));
+    expect(note).toBeDefined();
+    expect(note!.done).toBeUndefined();
+    expect(G.infs[2].cur[0]).toBe(0);
+
+    // Migrating a saved state where Complete Set had legacy cur: [] initializes cur: [0] safely
+    const legacy = createNewGame('red', 7);
+    legacy.infs = [{ key: 'complete', v: [4], cur: [], emo: '' }];
+    const storage = makeMemoryStorage();
+    saveState(legacy, storage);
+    const reloaded = loadState(SG, storage);
+    expect(reloaded.infs[0].cur).toEqual([0]);
   });
 });

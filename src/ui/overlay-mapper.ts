@@ -231,7 +231,11 @@ export function buildOverlayPayload(params: BuildOverlayParams): OverlayPayload 
         best.drop != null && G.infs[best.drop]
           ? `Swap out ${SG.INF[G.infs[best.drop].key].n}`
           : null;
-      const warning = G.offers.some((o) => o.check) ? 'Check unread shop price' : null;
+      const warning = G.offers.some((o) => o.check)
+        ? 'Check unread shop price'
+        : G.offers.some((o) => o.emoWarn)
+          ? 'Check +5 emotion (Delight or Fervour)'
+          : null;
       hud = { action: 'buy', headline, subline, tip, warning };
 
       const debugSlots = lastReading?.debug?.shopSlots || [];
@@ -249,7 +253,7 @@ export function buildOverlayPayload(params: BuildOverlayParams): OverlayPayload 
           const slot = debugSlots[slotIdx];
           const norm = unmapBoxToClientNorm(slot.box, stitch, imgW, imgH);
           const role: 'buy' | 'swap' =
-            offer.kind === 'inf' && best.drop != null ? 'swap' : 'buy';
+            offer.kind === 'inf' && offer.emo !== 'fervour' && best.drop != null ? 'swap' : 'buy';
           shopSlots.push({
             ...norm,
             role,
@@ -263,7 +267,11 @@ export function buildOverlayPayload(params: BuildOverlayParams): OverlayPayload 
         action: 'wait',
         headline: 'Skip Shop · Save Info',
         subline: `Round ${G.round} · ${G.money != null ? `$${G.money} Info · ` : ''}${Math.round(shopRes.base.next * 100)}% next round`,
-        warning: G.offers.some((o) => o.check) ? 'Check unread shop price' : null,
+        warning: G.offers.some((o) => o.check)
+          ? 'Check unread shop price'
+          : G.offers.some((o) => o.emoWarn)
+            ? 'Check +5 emotion (Delight or Fervour)'
+            : null,
       };
     } else if (G.offers.length > 0) {
       hud = {

@@ -79,7 +79,7 @@ export interface DroppedInformant {
   k: number;
 }
 
-export type ShopOffer = EngineShopOffer & { check?: string };
+export type ShopOffer = EngineShopOffer & { check?: string; emoWarn?: string };
 
 export interface BoughtItem {
   o: ShopOffer;

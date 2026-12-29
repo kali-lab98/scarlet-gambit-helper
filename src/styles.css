@@ -68,6 +68,10 @@ tbody tr.go { cursor:pointer; } tbody tr.go:hover { background:var(--panel2); }
 .inf p { margin:3px 0 6px; color:var(--muted); font-size:13.5px; }
 .inf .nums { display:flex; flex-wrap:wrap; gap:8px 12px; font-size:13.5px; color:var(--muted); align-items:center; }
 .inf .nums input { width:70px; color:var(--ink); } .inf .nums select { color:var(--ink); }
+.inf .nums input[type=checkbox] { width:auto; margin:0; accent-color:var(--gold); }
+.fate-chk { display:inline-flex; align-items:center; gap:5px; cursor:pointer; color:var(--ink); }
+.inf-limit-step { display:inline-flex; gap:3px; margin-left:8px; vertical-align:middle; }
+.inf-limit-step button { font-size:12px; line-height:1.1; padding:1px 6px; }
 .chk { color:var(--warn); }
 details summary { cursor:pointer; color:var(--gold); }
 dialog { background:var(--panel); color:var(--ink); border:1px solid var(--line); border-radius:10px; min-width:330px; }
@@ -106,6 +110,8 @@ body.drop #reader { border-color:var(--gold); }
 .tbadge.encore { background:#63318b; color:#f4e6ff; }
 .tbadge.sac { background:#8e1e32; color:#ffe3e8; }
 .tbadge.delight { background:#9b6f0f; color:#fff6d6; }
+.tbadge.fervour { background:#184e63; color:#c8f4ff; }
+.tbadge.fate { background:#59274f; color:#f7d4f2; }
 .tbadge.lurk { background:#1a5f4c; color:#daf8ef; }
 .tbadge.mult { background:#5c2848; color:#ffd6ef; }
 .tbadge.add { background:#24483a; color:#d4f4e4; }
