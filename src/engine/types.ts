@@ -73,6 +73,7 @@ export interface PlayInfo extends PlaySnapshot {
   plays: number;
   discards: number;
   diffVals: boolean;
+  plain: number;
 }
 
 export interface RoundEndState {
@@ -244,6 +245,12 @@ export interface OrderTipResult {
   order: Informant[];
 }
 
+export interface CardOrderTipResult {
+  from: number;
+  to: number;
+  order: Card[];
+}
+
 export interface StatAdj {
   handSize?: number;
   discards?: number;
@@ -352,6 +359,7 @@ export type DiagnoseCause =
   | { kind: 'v'; inf: number; j: number; value: number }
   | { kind: 'deckCount'; field: 'nChaos' | 'nIns' | 'nShort'; from: number; value: number; note: string }
   | { kind: 'order'; order: number[] }
+  | { kind: 'cardOrder'; order: number[] }
   | { kind: 'missing'; key: string }
   | { kind: 'both'; hand: number; level: number; luck: boolean; inf: number; j: number; value: number; now: number };
 
@@ -413,6 +421,7 @@ export interface EngineAPI {
   offerNote: (o: ShopOffer) => string;
   sealTip: (state: SolverState, key: string) => SealTipResult | null;
   orderTip: (state: SolverState, mask: number) => OrderTipResult | null;
+  cardOrderTip: (state: SolverState, mask: number) => CardOrderTipResult | null;
   explain: (state: SolverState, mask: number) => ExplainResult;
   diagnose: (state: SolverState, mask: number, actual: number) => DiagnoseCause[];
   explainGap: (state: SolverState, mask: number, actual: number) => ExplainGapResult | null;

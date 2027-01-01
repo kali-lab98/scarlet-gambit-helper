@@ -251,6 +251,23 @@ describe('Vision templates & primitives', () => {
     expect(toks.join(' ')).toContain('8274');
   });
 
+  it('reads Round 17/24 (Scarlet Finale) from the full-screen HUD round ROI', () => {
+    const W = 1920;
+    const H = 1080;
+    const img = createCanvas(W, H, [24, 20, 18]);
+    // Draw a valid card in hand band so read() returns kind: 'hand' + full HUD numbers
+    drawSyntheticCard(img, { r: 13, s: 3, x: Math.round(W / 2 - 60), top: Math.round(0.735 * H), H: 176 });
+    // Draw "17/24" inside A.round ROI: ['R', 0.28, 0.125, 0.066, 0.096]
+    const rx = Math.round(W - 0.24 * H);
+    const ry = Math.round(0.072 * H);
+    drawDigitString(img, '17/24', rx, ry, Math.round(0.017 * H), [245, 240, 230], [24, 20, 18]);
+
+    const res = SGV.read(img, true);
+    expect(res.kind).toBe('hand');
+    expect(res.num?.round).toBe(17);
+    expect(res.num?.of).toBe(24);
+  });
+
   it('round-trips synthetic item names through _t.nameLine and _t.nameOf', () => {
     const samples = ['inf:elite', 'inf:encore', 'inf:chaoscrown', 'lager:5', 'seal:offering'];
     for (const key of samples) {
@@ -370,6 +387,52 @@ describe('CalibrationConfig viewport crop & hand-band offset', () => {
     expect(res.debug!.cards[0].box.y).toBeGreaterThanOrEqual(vpY);
     expect(res.debug!.handBand!.x).toBeGreaterThanOrEqual(vpX);
     expect(res.debug!.handBand!.y).toBeGreaterThanOrEqual(vpY);
+  });
+
+  it('keeps high suit purity (sure=true) on a non-Rose card covered with pale pink Sacrifice streaks', () => {
+    const W = 1920;
+    const H = 1080;
+    const img = createCanvas(W, H);
+    const cardH = 180;
+    const wd = Math.round(0.656 * cardH);
+    const x0 = Math.round(W / 2 - wd / 2);
+    const top = Math.round(0.735 * H);
+
+    // Paint a plain 10 Feather card WITHOUT a corner pip (matching real Scarlet Gambit number cards)
+    fillRect(img, x0, top, wd, cardH, [242, 242, 242]);
+    // Rank "10"
+    const rankEntry = DATA.rank['10'];
+    const gh = Math.round(cardH * 0.145);
+    const gw = Math.round(gh * rankEntry[0]);
+    const rx = Math.round(x0 + 0.133 * cardH - gw / 2);
+    const ry = Math.round(top + cardH * 0.05);
+    drawGlyph(img, un36(rankEntry[1]), 14, 20, rx, ry, gw, gh, [28, 28, 28], [242, 242, 242]);
+
+    // Draw three pale pink diagonal Sacrifice streaks (lo/W ~ 0.72) across mid & corner pip zone
+    for (let sIdx = 0; sIdx < 3; sIdx++) {
+      const yBase = top + Math.round(cardH * (0.28 + sIdx * 0.14));
+      for (let dx = 6; dx < wd - 6; dx++) {
+        const dy = Math.round((dx - wd / 2) * 0.25);
+        fillRect(img, x0 + dx, yBase + dy, 2, Math.round(cardH * 0.055), [228, 174, 174]);
+      }
+    }
+    // Draw central Feather suit emblem in realistic teal-green (lo/W ~ 0.42)
+    fillRect(
+      img,
+      x0 + Math.round(wd * 0.34),
+      top + Math.round(cardH * 0.38),
+      Math.round(wd * 0.32),
+      Math.round(cardH * 0.28),
+      [100, 145, 130]
+    );
+
+    const reading = SGV.read(img, true);
+    expect(reading.kind).toBe('hand');
+    expect(reading.cards).toHaveLength(1);
+    expect(reading.cards![0].r).toBe(10);
+    expect(reading.cards![0].s).toBe(1); // Feather, NOT Rose
+    expect(reading.cards![0].sc).toBeGreaterThan(0.9);
+    expect(reading.cards![0].sure).toBe(true);
   });
 });
 

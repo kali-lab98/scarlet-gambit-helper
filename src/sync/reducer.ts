@@ -50,15 +50,27 @@ export function getCard(G: AppState, id: number): GameCard | undefined {
 }
 
 export function handCards(G: AppState, SG: EngineLike): GameCard[] {
-  return G.hand
+  const cards = G.hand
     .map((id) => getCard(G, id))
-    .filter((c): c is GameCard => Boolean(c))
-    .sort(SG.byRank);
+    .filter((c): c is GameCard => Boolean(c));
+  const fallback = G.sort === 'suit' ? SG.bySuit : SG.byRank;
+  if (G.visualOrder && G.visualOrder.length) {
+    const pos = new Map<number, number>();
+    G.visualOrder.forEach((id, idx) => pos.set(id, idx));
+    return cards.sort((a, b) => {
+      const pa = pos.get(a.id);
+      const pb = pos.get(b.id);
+      if (pa != null && pb != null) return pa - pb;
+      if (pa != null) return -1;
+      if (pb != null) return 1;
+      return fallback(a, b);
+    });
+  }
+  return cards.sort(fallback);
 }
 
 export function shownCards(G: AppState, SG: EngineLike): GameCard[] {
-  const h = handCards(G, SG);
-  return G.sort === 'rank' ? h : h.slice().sort(SG.bySuit);
+  return handCards(G, SG);
 }
 
 export function unseenCards(G: AppState): GameCard[] {
@@ -526,21 +538,23 @@ export function askWhich(G: AppState, c: GameCard): void {
 
 export function matchIds(G: AppState, list: VisionCard[], SG: EngineLike): number[] | null {
   const left = handCards(G, SG);
-  const ids: number[] = [];
+  const matched: Array<{ idx: number; id: number }> = [];
   const ok = list
-    .slice()
-    .sort((a, b) => Number(clearly(b)) - Number(clearly(a)))
-    .every((q) => {
+    .map((q, idx) => ({ q, idx }))
+    .sort((a, b) => Number(clearly(b.q)) - Number(clearly(a.q)))
+    .every(({ q, idx }) => {
       let k = clearly(q)
         ? left.findIndex((c) => sameCard(c, q) && faceOf(c) === q.ins)
         : -1;
       if (k < 0) k = left.findIndex((c) => sameCard(c, q));
       if (k < 0) return false;
-      ids.push(left[k].id);
+      matched.push({ idx, id: left[k].id });
       left.splice(k, 1);
       return true;
     });
-  return ok ? ids : null;
+  if (!ok) return null;
+  matched.sort((a, b) => a.idx - b.idx);
+  return matched.map((m) => m.id);
 }
 
 export function changeFix(G: AppState, f: DiagnoseCause, n: NoticeItem): void {
@@ -768,6 +782,17 @@ export function fixText(
         'Informant order: ' +
         f.order.map((k) => (note.infs && note.infs[k] ? SG.INF[note.infs[k].key].n : '')).join(', ')
       );
+    case 'cardOrder':
+      return (
+        'Cards scored left-to-right as: ' +
+        f.order
+          .map((id) => {
+            const c = cardById(id);
+            return c ? SG.cardName(c) : '';
+          })
+          .filter(Boolean)
+          .join(', ')
+      );
     case 'missing':
       return 'I also own ' + SG.INF[f.key].n;
   }
@@ -840,6 +865,15 @@ export function applyFix(G: AppState, k: number, z: number, SG: EngineLike): boo
     case 'order': {
       const ks = f.order.map((t) => old[t].key);
       G.infs.sort((a, b) => ks.indexOf(a.key) - ks.indexOf(b.key));
+      break;
+    }
+    case 'cardOrder': {
+      if (G.visualOrder && G.visualOrder.length) {
+        const subset = new Set(f.order);
+        const ordered = f.order.filter((id) => G.visualOrder!.indexOf(id) >= 0);
+        let p = 0;
+        G.visualOrder = G.visualOrder.map((id) => (subset.has(id) && p < ordered.length ? ordered[p++] : id));
+      }
       break;
     }
     case 'missing': {
@@ -1047,7 +1081,6 @@ export function sigOf(r: VisionReading): string {
       'h' +
       (r.cards || [])
         .map((c) => c.r + '.' + c.s + (c.ins == null ? '~' : c.ins))
-        .sort()
         .join() +
       '|' +
       [n.plays, n.discards, n.round].join()
@@ -1235,7 +1268,7 @@ export function syncHand(
   }
 
   if (N.round != null && !G.used && !G.gone.length) {
-    let lounge: number | undefined = ({ 6: 0, 8: 1, 10: 2 } as Record<number, number>)[Number(N.of)];
+    let lounge: number | undefined = ({ 6: 0, 8: 1, 10: 2, 24: 8 } as Record<number, number>)[Number(N.of)];
     if (lounge == null && N.of != null && N.of > 10 && G.lounge < 3) lounge = 3;
     if (lounge != null && lounge !== G.lounge) {
       G.lounge = lounge;
@@ -1769,6 +1802,12 @@ export function syncShop(
       G.plays > 0;
     G.notes = G.notes.filter((q) => !q.moved);
     const points = rt.liveScore != null && rt.liveScore > G.score ? rt.liveScore - G.score : null;
+    if (seenUp && rt.upIds.length > 1) {
+      const baseOrder = handCards(G, SG).map((c) => c.id);
+      const upSet = new Set(rt.upIds);
+      let p = 0;
+      G.visualOrder = baseOrder.map((id) => (upSet.has(id) ? rt.upIds[p++] : id));
+    }
     const ids = seenUp ? playedSet(G, rt.upIds, points, SG) : [];
     const more = ids.length - rt.upIds.length;
     if (seenUp) performAction(G, rt, 'play', ids, points, SG);
@@ -2254,13 +2293,47 @@ export function processLiveReading(
     }
 
     if (r.holes || cards.some((c) => !c.sure)) {
+      const canFallbackSync =
+        !r.holes &&
+        cards.length > 0 &&
+        cards.every((c) => c.r >= 2 && c.s >= 0) &&
+        sig !== rt.lastSig;
       if (sig === rt.seenSig) {
         const prevSeenMs = rt.seenMs;
         rt.seenN++;
         rt.seenMs += dtMs;
-        const warnBad = useTime
-          ? rt.seenN >= 3 && prevSeenMs < 3500 && rt.seenMs >= 3500
-          : rt.seenN === 6;
+        const partUnsure = cards.length < Math.min(n.handSize || G.handSize, G.deck.length);
+        const fallbackMs = partUnsure ? (native ? 2500 : 4900) : native ? 2000 : 3500;
+        const fallbackReady =
+          canFallbackSync &&
+          (useTime ? rt.seenN >= 3 && rt.seenMs >= fallbackMs : rt.seenN >= (partUnsure ? 8 : 6));
+        if (fallbackReady) {
+          const ok = syncHand(G, rt, r, true, SG, true);
+          if (ok) rt.lastSig = sig;
+          rt.late = ok && n.target == null ? { was: G.target } : null;
+          const unsureCount = cards.filter((c) => !c.sure).length;
+          return {
+            state: ok ? G : stateIn,
+            runtime: rt,
+            dirty: ok,
+            changed: ok,
+            message: ok
+              ? {
+                  text:
+                    'Watching. I’m unsure about ' +
+                    unsureCount +
+                    ' card' +
+                    (unsureCount === 1 ? '' : 's') +
+                    ' — check your hand.',
+                  kind: 'bad',
+                }
+              : message,
+            synced: ok ? 'hand' : null,
+          };
+        }
+        const warnBad =
+          sig !== rt.lastSig &&
+          (useTime ? rt.seenN >= 3 && prevSeenMs < 3500 && rt.seenMs >= 3500 : rt.seenN === 6);
         if (warnBad) {
           message = {
             text: 'Watching, but one of your cards is hard to read. Check your hand.',

@@ -508,6 +508,9 @@ export function initApp(): void {
       SG,
       inShopMode: inShop(G),
       optionIndex: listIdx,
+      thinking,
+      forced,
+      readWarning: readKind === 'bad' ? readText : null,
     });
     const encoded = JSON.stringify(payload);
     if (!force && encoded === lastOverlayJson) return;
@@ -975,18 +978,20 @@ export function initApp(): void {
       Boolean(a) && rec.length === sel.length && rec.every((i) => sel.indexOf(i) >= 0);
     $('sort').textContent = G.sort === 'rank' ? 'Sorted by rank' : 'Sorted by suit';
 
-    const selectedInRankOrder = h.filter((c) => sel.indexOf(c.id) >= 0);
-    const rankOrderPos = new Map<number, number>();
-    selectedInRankOrder.forEach((c, idx) => rankOrderPos.set(c.id, idx + 1));
+    const selectedInPlayOrder = h.filter((c) => sel.indexOf(c.id) >= 0);
+    const playOrderPos = new Map<number, number>();
+    selectedInPlayOrder.forEach((c, idx) => playOrderPos.set(c.id, idx + 1));
 
-    const hasOrderSensitive = selectedInRankOrder.some(
+    const hasOrderSensitive = selectedInPlayOrder.some(
       (c) => c.ins === 'sacrifice' || c.emo === 'delight'
     );
     $('handOrderNote').textContent =
-      G.sort === 'suit' && hasOrderSensitive
-        ? 'Scores in rank order (#1→#' + selectedInRankOrder.length + '), even when sorted by suit'
-        : G.visualOrder && G.visualOrder.length
-          ? 'Screen order tracked (' + G.visualOrder.length + ' cards)'
+      G.visualOrder && G.visualOrder.length
+        ? hasOrderSensitive
+          ? 'Scores left-to-right in screen order (#1→#' + selectedInPlayOrder.length + ')'
+          : 'Screen order tracked (' + G.visualOrder.length + ' cards)'
+        : hasOrderSensitive
+          ? 'Scores left-to-right in ' + G.sort + ' order (#1→#' + selectedInPlayOrder.length + ')'
           : '';
 
     $('hand').innerHTML =
@@ -1021,8 +1026,8 @@ export function initApp(): void {
 
           // Trigger-order & multiplier badges
           const trigs: string[] = [];
-          const ord = rankOrderPos.get(c.id);
-          if (on && ord != null && kind === 'play' && (G.sort === 'suit' || selectedInRankOrder.length > 1)) {
+          const ord = playOrderPos.get(c.id);
+          if (on && ord != null && kind === 'play' && selectedInPlayOrder.length > 1) {
             trigs.push('<span class="tbadge ord" title="Scoring order #' + ord + '">#' + ord + '</span>');
           }
           const { reps } = cardTriggers(c, G);
@@ -1128,6 +1133,17 @@ export function initApp(): void {
         ' becomes ' +
         num(tip.to) +
         '.</span><button id="reorder">I moved them</button></div>';
+    }
+    const ctip = a && kind === 'play' && same ? SG.cardOrderTip(engineStateOf(G, SG), a.mask) : null;
+    if (ctip) {
+      nt +=
+        '<div class="notice"><span>Drag cards left-to-right as ' +
+        ctip.order.map(SG.cardName).join(', ') +
+        ' before you play: ' +
+        num(ctip.from) +
+        ' becomes ' +
+        num(ctip.to) +
+        '.</span><button id="reorderCards">I moved them</button></div>';
     }
     G.notes.forEach((q, k) => {
       if (q.kill != null && getCard(G, q.kill)) {
@@ -2234,9 +2250,10 @@ export function initApp(): void {
         changed();
         return;
       case 'sort':
+        snap();
         G.sort = G.sort === 'rank' ? 'suit' : 'rank';
-        save();
-        draw();
+        G.visualOrder = [];
+        changed();
         return;
       case 'watch':
         if (capture.stream) stopWatch();
@@ -2266,6 +2283,18 @@ export function initApp(): void {
         if (t) {
           snap();
           G.infs = t.order as OwnedInformant[];
+          changed();
+        }
+        return;
+      }
+      case 'reorderCards': {
+        const ct = SG.cardOrderTip(engineStateOf(G, SG), maskOf(G, sel, SG));
+        if (ct) {
+          snap();
+          const curOrder = handCards(G, SG).map((c) => c.id);
+          const subset = new Set(ct.order.map((c) => c.id));
+          let p = 0;
+          G.visualOrder = curOrder.map((id) => (subset.has(id) ? ct.order[p++].id : id));
           changed();
         }
         return;

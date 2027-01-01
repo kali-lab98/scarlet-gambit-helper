@@ -5,8 +5,10 @@ import {
   MIN_HAND_SIZE,
   advanceRound,
   applyFix,
+  autoFix,
   clampHandSize,
   dismissNotice,
+  engineStateOf,
   fixText,
   makeOffer,
   performAction,
@@ -1037,5 +1039,166 @@ describe('Fervour (+1 Informant Limit) & Fate support', () => {
     saveState(legacy, storage);
     const reloaded = loadState(SG, storage);
     expect(reloaded.infs[0].cur).toEqual([0]);
+  });
+
+  it('clears a stale saved mismatch notice on reload when an engine fix now matches the actual score', () => {
+    const saved = createNewGame('red', 0);
+    saved.levels = [1, 4, 1, 1, 1, 1, 2, 1, 1];
+    saved.infs = [
+      { key: 'duality', v: [15], cur: [], emo: '' },
+      { key: 'frost', v: [3], cur: [], emo: '' },
+      { key: 'heir', v: [2, 3], cur: [], emo: '' },
+      { key: 'rhythm', v: [15], cur: [0], emo: '' },
+    ];
+    const find = (r: number, s: number) => saved.deck.find((c) => c.r === r && c.s === s)!;
+    const twoS = find(2, 2);
+    twoS.ins = 'sacrifice';
+    const played = [find(14, 2), find(10, 2), find(7, 2), find(4, 2), twoS];
+    saved.hand = played.map((c) => c.id);
+    const st = engineStateOf(saved, SG);
+    const mask = (1 << played.length) - 1;
+    saved.last = {
+      id: 99,
+      st,
+      mask,
+      before: 0,
+      predicted: 5280,
+      type: 'Flush',
+      cards: ['A Snowflake', '10 Snowflake', '7 Snowflake', '4 Snowflake', '2 Snowflake [sacrifice]'],
+      plays: 2,
+      discards: 1,
+      levels: saved.levels.slice(),
+      informants: ['Duality Crown v=15 cur=', 'Frost Crown v=3 cur=', 'Heir Crown v=2,3 cur=', 'Rhythm Crown v=15 cur=0'],
+    };
+    saved.notes = [{ diff: { actual: 4512, predicted: 5280 }, play: 99, hand: played, infs: saved.infs, fix: [] }];
+
+    const storage = makeMemoryStorage();
+    saveState(saved, storage);
+    const reloaded = loadState(SG, storage, autoFix);
+    expect(reloaded.last!.predicted).toBe(4512);
+    expect(reloaded.notes.some((q) => Boolean(q.diff))).toBe(false);
+  });
+
+  it('syncs a stable 0-hole hand after fallback timeout even if one card stays low-confidence instead of deadlocking live watch', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('red', 0);
+    const nativeOpts = { dtMs: 100, native: true };
+    const cardsWithUnsure = SAMPLE_HAND.map((c, idx) =>
+      idx === 3 ? { ...c, sure: false, sc: 0.58, ins: 'sacrifice' as const } : c
+    );
+    const frame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: cardsWithUnsure,
+      holes: 0,
+      num: { round: 1, of: 6, plays: 4, discards: 4, handSize: 8, target: 120, score: 0, money: 15, left: 44 },
+    };
+
+    // First 20 frames (0..1900ms < 2000ms) wait for animation to settle
+    let out = processLiveReading(G0, rt0, frame, SG, nativeOpts);
+    for (let i = 1; i < 20; i++) {
+      out = processLiveReading(out.state, out.runtime, frame, SG, nativeOpts);
+      expect(out.synced).toBeNull();
+    }
+
+    // 21st frame (2000ms stable) syncs cleanly and warns about the unsure card instead of sticking forever
+    out = processLiveReading(out.state, out.runtime, frame, SG, nativeOpts);
+    expect(out.synced).toBe('hand');
+    expect(out.changed).toBe(true);
+    expect(out.state.hand).toHaveLength(8);
+    expect(out.message?.kind).toBe('bad');
+    expect(out.message?.text).toContain('unsure about 1 card');
+
+    // Subsequent identical frames do NOT re-sync or overwrite lastSig
+    const next = processLiveReading(out.state, out.runtime, frame, SG, nativeOpts);
+    expect(next.synced).toBeNull();
+    expect(next.changed).toBe(false);
+  });
+
+  it('re-syncs visualOrder when player switches Rank/Suit sort or drags cards on screen and scores left-to-right (8,160 vs 7,140)', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('alf', 3);
+    const nativeOpts = { dtMs: 100, native: true };
+    G0.round = 8;
+    G0.target = 5250;
+    G0.plays = 3;
+    G0.discards = 3;
+    G0.levels = [1, 1, 3, 1, 4, 2, 1, 1, 1];
+    G0.infs = [
+      { key: 'frost', v: [3], cur: [], emo: '' },
+      { key: 'gemini', v: [50], cur: [], emo: '' },
+      { key: 'family', v: [10], cur: [], emo: '' },
+    ];
+    // Mark J Feather and 10 Feather as sacrifice in deck
+    const find = (r: number, s: number) => G0.deck.find((c) => c.r === r && c.s === s)!;
+    find(11, 1).ins = 'sacrifice';
+    find(10, 1).ins = 'sacrifice';
+
+    // Frame 1: Rank order on screen -> J S, J F[sac], 10 S, 10 F[sac] + 4 other cards
+    const rankCards: VisionCard[] = [
+      makeCard(13, 3, 0),
+      makeCard(11, 2, 1),
+      makeCard(11, 1, 2, { ins: 'sacrifice' }),
+      makeCard(10, 2, 3),
+      makeCard(10, 1, 4, { ins: 'sacrifice' }),
+      makeCard(7, 0, 5),
+      makeCard(6, 3, 6),
+      makeCard(3, 1, 7),
+    ];
+    const rankFrame: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: rankCards,
+      holes: 0,
+      num: { round: 8, plays: 3, discards: 3, handSize: 8, target: 5250, score: 0, money: 4, left: 44 },
+    };
+    let out = processLiveReading(G0, rt0, rankFrame, SG, nativeOpts);
+    for (let i = 0; i < 4; i++) {
+      out = processLiveReading(out.state, out.runtime, rankFrame, SG, nativeOpts);
+    }
+    expect(out.synced).toBe('hand');
+    const stRank = engineStateOf(out.state, SG);
+    const twoPairIds = [find(11, 2).id, find(11, 1).id, find(10, 2).id, find(10, 1).id];
+    const maskRank = stRank.hand.reduce((m, c, idx) => (twoPairIds.includes(c.id) ? m | (1 << idx) : m), 0);
+    expect(SG.explain(stRank, maskRank).score).toBe(7140);
+
+    // Frame 2: Player switches to Suit sort (or drags) -> J S, 10 S, J F[sac], 10 F[sac]
+    const suitCards: VisionCard[] = [
+      makeCard(13, 3, 0),
+      makeCard(6, 3, 1),
+      makeCard(7, 0, 2),
+      makeCard(11, 2, 3),
+      makeCard(10, 2, 4),
+      makeCard(11, 1, 5, { ins: 'sacrifice' }),
+      makeCard(10, 1, 6, { ins: 'sacrifice' }),
+      makeCard(3, 1, 7),
+    ];
+    const suitFrame: VisionReading = { ...rankFrame, cards: suitCards };
+    out = processLiveReading(out.state, out.runtime, suitFrame, SG, nativeOpts);
+    for (let i = 0; i < 4; i++) {
+      out = processLiveReading(out.state, out.runtime, suitFrame, SG, nativeOpts);
+    }
+    expect(out.synced).toBe('hand');
+    const stSuit = engineStateOf(out.state, SG);
+    const maskSuit = stSuit.hand.reduce((m, c, idx) => (twoPairIds.includes(c.id) ? m | (1 << idx) : m), 0);
+    expect(SG.explain(stSuit, maskSuit).score).toBe(8160);
+  });
+
+  it('auto-detects Scarlet Finale (24 rounds) and keeps shop targets active through Round 24', () => {
+    const { state: G0, runtime: rt0 } = startNewGame('alf', 3);
+    const reading: VisionReading = {
+      kind: 'hand',
+      full: true,
+      cards: SAMPLE_HAND,
+      holes: 0,
+      num: { round: 17, of: 24, plays: 3, discards: 3, handSize: 8, target: 64500, score: 0, money: 80, left: 44 },
+    };
+    const out = processStaticReading(G0, rt0, reading, SG);
+    expect(out.synced).toBe('hand');
+    expect(out.state.round).toBe(17);
+    expect(out.state.lounge).toBe(8);
+    expect(shopStateOf(out.state).targets).toHaveLength(5);
+
+    // Still has targets at Round 22 -> [22, 23, 24]
+    out.state.round = 22;
+    expect(shopStateOf(out.state).targets).toHaveLength(3);
   });
 });

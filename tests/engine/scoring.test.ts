@@ -493,6 +493,98 @@ describe('Real mismatch regressions', () => {
     // Repeated rank (One Pair of Jacks) does NOT trigger Diversity Set
     expect(score('JM JS', { lv: { 1: 3 }, inf: [inf('diversity')] })).toBe((60 + 20) * 6);
   });
+
+  it('scores Heir Crown in the Informant phase after card triggers (2027-01-01 Flush: 4,512 vs 5,280 with Sacrifice)', () => {
+    const hand = cards('AS 10S 7S 4S 2S:sacrifice');
+    const all = (1 << hand.length) - 1;
+    const infs = [inf('duality'), inf('frost'), inf('heir'), inf('rhythm')];
+    const st: SolverState = {
+      hand,
+      deck: [],
+      allDeck: deckAll,
+      fullSize: 52,
+      levels: lv({ 1: 4, 6: 2 }),
+      informants: infs,
+      plays: 2,
+      discards: 1,
+      handSize: 8,
+      remaining: 0,
+    };
+
+    const ex = SG.explain(st, all);
+    // Flush L1 (50x6) + 5 Snowflakes (A,10,7,4,2 -> +34C; Frost +3 each; 2S Sacrifice x2 after 4 Snowflakes: (6+12)*2+3 = 39)
+    // Then Heir Crown in Informant phase: 4 non-enhanced scoring cards -> +12C (84->96), +8I (39->47) => 96 * 47 = 4,512
+    expect(ex.score).toBe(4512);
+    expect(ex.steps).toContainEqual(['2 Snowflake', 84, 39]);
+    expect(ex.steps).toContainEqual(['Heir Crown', 96, 47]);
+
+    // Because Heir Crown runs in the Informant phase, card retriggers do not re-apply it
+    // Pair of 8s (30x2) with Even Supremacy (2 triggers/card -> +32C) + Heir Crown (2 plain scoring cards -> +6C, +4I): 68 * 6 = 408
+    expect(score('8M 8R', { inf: [inf('even'), inf('heir')] })).toBe(68 * 6);
+
+    // Informant ordering matters for Heir Crown vs multiplicative Informants (e.g. Final Throes)
+    const ordSt: SolverState = {
+      hand: cards('8M 8R'),
+      deck: [],
+      allDeck: deckAll,
+      fullSize: 52,
+      levels: lv(),
+      informants: [inf('throes'), inf('heir')],
+      plays: 1,
+      discards: 4,
+      handSize: 8,
+      remaining: 0,
+    };
+    // [Final Throes, Heir]: 52 * (2*3 + 4) = 520 vs [Heir, Final Throes]: 52 * ((2 + 4)*3) = 936
+    const tip = SG.orderTip(ordSt, 3);
+    expect(tip).not.toBeNull();
+    expect(tip!.from).toBe(520);
+    expect(tip!.to).toBe(936);
+    expect(tip!.order[0].key).toBe('heir');
+    expect(SG.insertInf([inf('throes')], inf('heir')).map((q) => q.key)).toEqual(['heir', 'throes']);
+    expect(
+      SG.insertInf([inf('pair'), inf('throes')], inf('heir', { emo: 'delight' })).map((q) => q.key),
+    ).toEqual(['pair', 'heir', 'throes']);
+  });
+
+  it('scores played cards in left-to-right hand order and suggests/diagnoses card reordering (2027-01-01 Two Pair: 8,160 vs 7,140)', () => {
+    const infs = [inf('frost'), inf('gemini'), inf('family')];
+    const lvMap = lv({ 2: 3, 4: 4, 5: 2 });
+
+    // Rank order: J Snowflake, J Feather[sac], 10 Snowflake, 10 Feather[sac] -> 170 * 42 = 7,140
+    const rankHand = cards('JS JF:sacrifice 10S 10F:sacrifice');
+    const all = (1 << rankHand.length) - 1;
+    const rankSt: SolverState = {
+      hand: rankHand,
+      deck: [],
+      allDeck: deckAll,
+      fullSize: 52,
+      levels: lvMap,
+      informants: infs,
+      plays: 3,
+      discards: 3,
+      handSize: 8,
+      remaining: 0,
+    };
+    expect(SG.explain(rankSt, all).score).toBe(7140);
+
+    // Suit / dragged order: J Snowflake, 10 Snowflake, J Feather[sac], 10 Feather[sac] -> 170 * 48 = 8,160
+    const suitHand = cards('JS 10S JF:sacrifice 10F:sacrifice');
+    const suitSt: SolverState = { ...rankSt, hand: suitHand };
+    expect(SG.explain(suitSt, all).score).toBe(8160);
+
+    // cardOrderTip recommends putting the Snowflake cards left of the Sacrifice Feather cards
+    const ctip = SG.cardOrderTip(rankSt, all);
+    expect(ctip).not.toBeNull();
+    expect(ctip!.from).toBe(7140);
+    expect(ctip!.to).toBe(8160);
+    expect(ctip!.order.map((c) => SG.cardName(c))).toEqual(['J Snowflake', '10 Snowflake', 'J Feather', '10 Feather']);
+    expect(SG.cardOrderTip(suitSt, all)).toBeNull();
+
+    // diagnose() identifies cardOrder when actual 8,160 differs from rank-order 7,140
+    const why = SG.diagnose(rankSt, all, 8160);
+    expect(why.some((w) => w.kind === 'cardOrder')).toBe(true);
+  });
 });
 
 describe('Phase 1 engine fixes', () => {

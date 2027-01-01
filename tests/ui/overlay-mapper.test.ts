@@ -384,6 +384,89 @@ describe('buildOverlayPayload', () => {
     expect(skipPayload.hud?.headline).toBe('Skip Shop · Save Info');
     expect(skipPayload.shopSlots).toHaveLength(0);
   });
+
+  it('shows Waiting for cards (X/Y) and readWarning instead of Working it out when hand is incomplete and idle', () => {
+    const G = createNewGame('alf', 3);
+    G.round = 8;
+    G.target = 5250;
+    G.score = 1360;
+    G.plays = 2;
+    G.discards = 3;
+    G.hand = [0, 1, 2, 3]; // only 4 of 8 cards synced
+
+    const waiting = buildOverlayPayload({
+      G,
+      advice: null,
+      shopRes: null,
+      sel: [],
+      lastReading: null,
+      stitch: null,
+      SG,
+      inShopMode: false,
+      thinking: false,
+      forced: false,
+      readWarning: 'Watching, but one of your cards is hard to read. Check your hand.',
+    });
+    expect(waiting.hud?.action).toBe('wait');
+    expect(waiting.hud?.headline).toBe('Waiting for cards (4/8)');
+    expect(waiting.hud?.warning).toBe('Watching, but one of your cards is hard to read. Check your hand.');
+
+    // While actively solving a full hand (or forced partial hand), headline stays "Working it out…"
+    const solving = buildOverlayPayload({
+      G,
+      advice: null,
+      shopRes: null,
+      sel: [],
+      lastReading: null,
+      stitch: null,
+      SG,
+      inShopMode: false,
+      thinking: true,
+      forced: true,
+    });
+    expect(solving.hud?.headline).toBe('Working it out…');
+  });
+
+  it('surfaces Drag cards left-to-right tip on overlay HUD when reordering Sacrifice cards boosts score', () => {
+    const G = createNewGame('alf', 3);
+    G.round = 8;
+    G.target = 5250;
+    G.plays = 3;
+    G.discards = 3;
+    G.levels = [1, 1, 3, 1, 4, 2, 1, 1, 1];
+    G.infs = [
+      { key: 'frost', v: [3], cur: [], emo: '' },
+      { key: 'gemini', v: [50], cur: [], emo: '' },
+    ];
+    const find = (r: number, s: number) => G.deck.find((c) => c.r === r && c.s === s)!;
+    const jS = find(11, 2);
+    const jF = find(11, 1);
+    jF.ins = 'sacrifice';
+    const tS = find(10, 2);
+    const tF = find(10, 1);
+    tF.ins = 'sacrifice';
+    G.hand = [jS.id, jF.id, tS.id, tF.id];
+    G.visualOrder = [jS.id, jF.id, tS.id, tF.id]; // rank order -> 7,140
+
+    const mask = maskOf(G, G.hand, SG);
+    const advice: SolveResult = {
+      plays: [{ mask, score: 7140, type: 2, scoring: mask, n: 4 }],
+      options: [{ kind: 'play', mask, score: 7140, type: 2, win: 1, sure: true }],
+      sims: 1,
+    };
+    const payload = buildOverlayPayload({
+      G,
+      advice,
+      shopRes: null,
+      sel: G.hand.slice(),
+      lastReading: null,
+      stitch: null,
+      SG,
+      inShopMode: false,
+    });
+    expect(payload.hud?.tip).toContain('Drag cards left-to-right');
+    expect(payload.hud?.tip).toContain('7,140 → 8,160');
+  });
 });
 
 describe('VisionDebugCard.cardBox & NativeBridge binary frame parser', () => {

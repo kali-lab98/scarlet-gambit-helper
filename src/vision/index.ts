@@ -676,7 +676,9 @@ export function createVision(): VisionAPI {
       gl.forEach((b, k) => {
         const H = b.H!;
         const nx = k + 1 < gl.length ? gl[k + 1].x0 - H * 0.03 : w;
+        const pipCore = [0, 0, 0, 0];
         const pip = [0, 0, 0, 0];
+        const midCore = [0, 0, 0, 0];
         const mid = [0, 0, 0, 0];
         function count(
           to: number[],
@@ -685,7 +687,8 @@ export function createVision(): VisionAPI {
           ya: number,
           yb: number,
           sat: number,
-          dark: number
+          dark: number,
+          coreTo?: number[]
         ): void {
           for (let y = Math.max(0, Math.round(ya)); y < Math.min(h, yb); y++) {
             for (let x = Math.max(0, Math.round(xa)); x < Math.min(w, xb); x++) {
@@ -693,22 +696,29 @@ export function createVision(): VisionAPI {
               const q = suitOf(d[p], d[p + 1], d[p + 2]);
               const hi = Math.max(d[p], d[p + 1], d[p + 2]);
               const lo = Math.min(d[p], d[p + 1], d[p + 2]);
-              if (q >= 0 && hi - lo > hi * sat && hi < W[x] * dark) to[q]++;
+              if (q >= 0 && hi - lo > hi * sat && hi < W[x] * dark) {
+                to[q]++;
+                // Deep suit ink absorbs at least one channel (lo < 0.62*W), even on gold Moon;
+                // pastel insignia overlays (e.g. Sacrifice red streaks) stay bright across all channels.
+                if (coreTo && lo < W[x] * 0.62) coreTo[q]++;
+              }
             }
           }
         }
-        count(pip, b.x0 - H * 0.02, Math.min(nx, b.x0 + H * 0.16), b.y1 + H * 0.01, b.y0 + H * 0.31, 0.11, 0.9);
-        count(mid, b.x0, Math.min(nx, b.x0 + H * 0.55), b.y0 + H * 0.31, b.y0 + H * 0.68, 0.11, 1);
+        count(pip, b.x0 - H * 0.02, Math.min(nx, b.x0 + H * 0.16), b.y1 + H * 0.01, b.y0 + H * 0.31, 0.11, 0.9, pipCore);
+        count(mid, b.x0, Math.min(nx, b.x0 + H * 0.55), b.y0 + H * 0.31, b.y0 + H * 0.68, 0.11, 1, midCore);
         function best(a: number[]): { s: number; n: number; c: number } {
           const t = a[0] + a[1] + a[2] + a[3];
           const q = a.indexOf(Math.max(...a));
           return { s: q, n: t, c: t ? a[q] / t : 0 };
         }
-        const P = best(pip);
-        const M = best(mid);
+        const PC = best(pipCore);
+        const P = PC.n >= H * H * 0.0006 ? PC : best(pip);
+        const MC = best(midCore);
+        const M = MC.n >= H * H * 0.003 ? MC : best(mid);
         if (M.n < H * H * 0.003 && P.n < H * H * 0.0003) return;
-        const usePip = P.n >= H * H * 0.0006 && P.c > 0.8;
-        const su = usePip ? P : M;
+        const usePip = PC.n >= H * H * 0.0006 && PC.c > 0.8;
+        const su = usePip ? PC : M.n >= H * H * 0.003 ? M : P;
         const o: RawCard = {
           box: { x: s.x0 - pad + b.x0, y: s.y0 - pad + b.y0, w: b.w, h: b.h },
           top: s.y0 - pad + b.t!,
@@ -1106,7 +1116,7 @@ export function createVision(): VisionAPI {
       A.money = ['L', 0.31, 0.46, 0.034, 0.078, /^(\d{1,3})$/];
       A.score = ['R', 0.4, 0.25, 0.131, 0.162, /^(\d{1,7})$/];
       A.target = ['R', 0.195, 0.0, 0.131, 0.162, /^(\d{2,7})$/];
-      A.round = ['R', 0.28, 0.125, 0.066, 0.096, /^(\d{1,2})\/(6|8|10|12|13|14|15|16|18|20)$/];
+      A.round = ['R', 0.28, 0.125, 0.066, 0.096, /^(\d{1,2})\/(\d{1,2})$/];
     }
     const cuts = [0, 0.33, 0.25];
     for (const k in A) {
@@ -1127,7 +1137,7 @@ export function createVision(): VisionAPI {
             const z = q[5].exec(t);
             if (z) ofVal = +z[2];
           });
-          if (ofVal == null || v < 1 || v > ofVal) v = null;
+          if (ofVal == null || ofVal < 6 || v < 1 || v > ofVal) v = null;
         }
         if (v == null) continue;
         got[v] = got[v] || { v, n: 0, of: ofVal, s: s.join(' ') };

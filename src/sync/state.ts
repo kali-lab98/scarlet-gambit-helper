@@ -19,11 +19,12 @@ export const LOUNGES: Array<[string, number[], number]> = [
   ['VI  Velvet Chamber', [], 12],
   ['VII  Candlelit Dais', [], 12],
   ['VIII  Scarlet Depths', [], 14],
+  ['Scarlet Finale', [], 24],
 ];
 
 export const T20: number[] = (() => {
   const arr = T4.slice();
-  while (arr.length < 20) arr.push(Math.round((arr[arr.length - 1] * 1.15) / 500) * 500);
+  while (arr.length < 24) arr.push(Math.round((arr[arr.length - 1] * 1.15) / 500) * 500);
   return arr;
 })();
 
@@ -282,11 +283,16 @@ export function migrateState(
   }
   if (latest && latest.done == null && !latest.asked && G.last) {
     const actual = Number((latest.diff as { actual?: number }).actual);
-    if (!(latest.fix && latest.fix.length)) {
-      latest.fix = SG.diagnose(G.last.st, G.last.mask, actual);
+    if (SG.explain(G.last.st, G.last.mask).score === actual) {
+      G.last.predicted = actual;
+      G.notes = G.notes.filter((q) => q !== latest);
+    } else {
+      if (!(latest.fix && latest.fix.length)) {
+        latest.fix = SG.diagnose(G.last.st, G.last.mask, actual);
+      }
+      latest.gap = latest.fix.length ? null : SG.explainGap(G.last.st, G.last.mask, actual);
+      if (autoFixFn) autoFixFn(G, latest, SG);
     }
-    latest.gap = latest.fix.length ? null : SG.explainGap(G.last.st, G.last.mask, actual);
-    if (autoFixFn) autoFixFn(G, latest, SG);
   }
   return G;
 }

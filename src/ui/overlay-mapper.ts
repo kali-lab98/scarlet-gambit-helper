@@ -6,6 +6,7 @@ import {
   idsOf,
   maskOf,
   offerName,
+  wantCount,
 } from '../sync/reducer';
 import type { AppState, VisionReading } from '../sync/types';
 import type { Rect, VisionCard, VisionDebugCard } from '../vision/types';
@@ -71,6 +72,9 @@ export interface BuildOverlayParams {
   inShopMode: boolean;
   optionIndex?: number;
   toast?: string | null;
+  thinking?: boolean;
+  forced?: boolean;
+  readWarning?: string | null;
 }
 
 const RANK_LABELS: Record<number, string> = {
@@ -204,6 +208,9 @@ export function buildOverlayPayload(params: BuildOverlayParams): OverlayPayload 
     inShopMode,
     optionIndex = 0,
     toast = null,
+    thinking = false,
+    forced = false,
+    readWarning = null,
   } = params;
 
   const imgW = lastReading?.debug?.width || stitch?.dstW || 1920;
@@ -332,6 +339,9 @@ export function buildOverlayPayload(params: BuildOverlayParams): OverlayPayload 
       activeOpt && G.target > 0 ? ` · ${Math.round(activeOpt.win * 100)}% win` : '';
     const subline = `Round ${G.round} · ${fmtNum(G.score)} / ${targetStr} · ${G.plays} play${G.plays === 1 ? '' : 's'} · ${G.discards} disc${winStr}`;
 
+    const want = wantCount(G);
+    const miss = want - h.length;
+
     let action: HudBanner['action'] = 'wait';
     let headline = 'Working it out…';
     if (G.plays < 1) {
@@ -350,13 +360,23 @@ export function buildOverlayPayload(params: BuildOverlayParams): OverlayPayload 
       const ex = SG.explain(engineStateOf(G, SG), maskOf(G, sel, SG));
       action = 'play';
       headline = `PLAY ${SG.HANDS[ex.type].name} · ${fmtNum(ex.score)}`;
+    } else if (miss > 0 && !forced && !thinking) {
+      action = 'wait';
+      headline = `Waiting for cards (${h.length}/${want})`;
     }
 
     let tip: string | null = null;
     if (role === 'play' && targetIds.length > 0 && targetIds.length <= 5) {
-      const orderTip = SG.orderTip(engineStateOf(G, SG), maskOf(G, targetIds, SG));
+      const est = engineStateOf(G, SG);
+      const tMask = maskOf(G, targetIds, SG);
+      const orderTip = SG.orderTip(est, tMask);
       if (orderTip) {
         tip = `Move ×Int Informants to bottom (${fmtNum(orderTip.from)} → ${fmtNum(orderTip.to)})`;
+      } else {
+        const cardTip = SG.cardOrderTip(est, tMask);
+        if (cardTip) {
+          tip = `Drag cards left-to-right: ${cardTip.order.map(SG.cardName).join(' → ')} (${fmtNum(cardTip.from)} → ${fmtNum(cardTip.to)})`;
+        }
       }
     }
 
@@ -365,6 +385,8 @@ export function buildOverlayPayload(params: BuildOverlayParams): OverlayPayload 
       warning = 'Check low-confidence card (?)';
     } else if (G.notes.some((q) => q.diff && q.done == null)) {
       warning = 'Score mismatch — check companion';
+    } else if (readWarning) {
+      warning = readWarning;
     }
 
     const cards: CardHighlight[] = [];

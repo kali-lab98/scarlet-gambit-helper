@@ -5,6 +5,7 @@ import type {
   BestPlayResult,
   BuildState,
   Card,
+  CardOrderTipResult,
   ContextConfig,
   DiagnoseCause,
   EngineAPI,
@@ -414,7 +415,12 @@ export function createEngine(): EngineAPI {
       text: '+2 Integrity and +3 Chips for each non-enhanced card that scores.',
       price: 5,
       v: [['Integrity', 2], ['Chips', 3]],
-      card: (I, c, a) => { if (!c.ins && !c.emo) { a.i += I.v[0]; a.c += I.v[1]; } },
+      end: (I, p, a) => {
+        if (p.plain) {
+          a.i += I.v[0] * p.plain;
+          a.c += I.v[1] * p.plain;
+        }
+      },
     },
   };
 
@@ -545,7 +551,7 @@ export function createEngine(): EngineAPI {
   //        -> Lurk cards still in hand -> Informants top to bottom (each one's emotion included).
   const P: PlayInfo = {
     x: null, type: 0, mask: 0, pair: false, twoPair: false, three: false, flush: false,
-    straight: false, suit3: false, sc: 0, un: 0, level: 1, insPlayed: 0, plays: 0, discards: 0, diffVals: true,
+    straight: false, suit3: false, sc: 0, un: 0, level: 1, insPlayed: 0, plays: 0, discards: 0, diffVals: true, plain: 0,
   };
   const A: Accumulator = { c: 0, i: 0 };
   function snapPlay(dst?: Partial<PlaySnapshot>): PlaySnapshot {
@@ -569,7 +575,7 @@ export function createEngine(): EngineAPI {
     let k: number, j: number, c: Card, I: InformantRuntime;
     A.c = h.c + h.dc * (lv - 1); A.i = h.i + h.di * (lv - 1);
     if (steps) steps.push([h.name + ' level ' + lv, A.c, A.i]);
-    P.x = x; P.level = lv; P.plays = plays; P.discards = discards; P.insPlayed = 0; P.diffVals = true;
+    P.x = x; P.level = lv; P.plays = plays; P.discards = discards; P.insPlayed = 0; P.diffVals = true; P.plain = 0;
     let sc = 0, seen = 0;
     const breakAt = opts && opts.breakAt;
     const sacRng = opts && opts.rng;
@@ -583,6 +589,7 @@ export function createEngine(): EngineAPI {
       seen |= bit;
       let ins = c.ins;
       if (x.devour && ins) { P.insPlayed++; ins = ''; }
+      if (!ins && !c.emo) P.plain++;
       let reps = 1;
       for (j = 0; j < x.againInfs.length; j++) { I = x.againInfs[j]; reps += I.d.again!(I, c, x); }
       const lim = breakAt && breakAt[k] != null ? Math.min(reps, breakAt[k]) : reps;
@@ -1056,6 +1063,38 @@ export function createEngine(): EngineAPI {
         }
       }
     }
+    return bestOrder ? { from: now, to: bestScore, order: bestOrder } : null;
+  }
+
+  function hasCardMult(cards: Card[], x: EngineContext): boolean {
+    const hasCor = x.infs.some((I) => I.d === INF.coronation);
+    return cards.some(
+      (c) =>
+        (!x.devour && c.ins === 'sacrifice') ||
+        c.emo === 'delight' ||
+        (hasCor && c.ins !== 'chaos' && (c.r === 12 || c.r === 13)),
+    );
+  }
+
+  // Would dragging/sorting cards into a different left-to-right order score more with this play?
+  function cardOrderTip(state: SolverState, mask: number): CardOrderTipResult | null {
+    const played = pick(state.hand, mask);
+    if (played.length < 2 || played.length > 5) return null;
+    const x = context({ levels: state.levels, informants: state.informants, deck: state.allDeck, fullSize: state.fullSize });
+    if (!hasCardMult(played, x)) return null;
+    const lurk = lurkLeft(state.hand, mask);
+    const now = scorePlay(played, x, state.plays, state.discards, lurk);
+    let bestScore = now, bestOrder: Card[] | null = null;
+    (function perm(done: Card[], rest: Card[]): void {
+      if (!rest.length) {
+        const s = scorePlay(done, x, state.plays, state.discards, lurk);
+        if (s > bestScore) { bestScore = s; bestOrder = done.slice(); }
+        return;
+      }
+      for (let k = 0; k < rest.length; k++) {
+        perm(done.concat([rest[k]]), rest.slice(0, k).concat(rest.slice(k + 1)));
+      }
+    })([], played);
     return bestOrder ? { from: now, to: bestScore, order: bestOrder } : null;
   }
 
@@ -1589,6 +1628,20 @@ export function createEngine(): EngineAPI {
         rest.forEach((q, k) => { perm(done.concat([q]), rest.slice(0, k).concat(rest.slice(k + 1))); });
       })([], infs);
     }
+    if (playedCards.length > 1 && playedCards.length <= 5 && hasCardMult(playedCards, x0)) {
+      (function perm(done: Card[], rest: Card[]): void {
+        if (out.some((o) => o.kind === 'cardOrder')) return;
+        if (!rest.length) {
+          if (scorePlay(done, x0, state.plays, state.discards, lurk0) === actual) {
+            out.push({ kind: 'cardOrder', order: done.map((c) => c.id) });
+          }
+          return;
+        }
+        for (let k = 0; k < rest.length; k++) {
+          perm(done.concat([rest[k]]), rest.slice(0, k).concat(rest.slice(k + 1)));
+        }
+      })([], playedCards);
+    }
     if (out.length < 3) {
       Object.keys(INF).forEach((key) => {
         const d = INF[key];
@@ -1655,7 +1708,7 @@ export function createEngine(): EngineAPI {
   }
 
   return {
-    HANDS, diagnose, explainGap, SUIT_ORDER, bySuit, SUITS, INF, SEALS, solve, explain, sealTip, orderTip,
+    HANDS, diagnose, explainGap, SUIT_ORDER, bySuit, SUITS, INF, SEALS, solve, explain, sealTip, orderTip, cardOrderTip,
     shop, offerNote, applyItems, insertInf, ADJ, EMO_COST, OTHER_SEALS, SEAL_PRICE,
     afterPlay, afterDiscard, rankName, cardName, byRank, bits, pick,
     _test: { context, scorePlay, bestPlay, P, simRun, simRound, start, policyDiscard, reference, rollout },
